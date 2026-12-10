@@ -1,0 +1,66 @@
+# Development Workflow — SenZ Studio
+
+**Audience:** Human Engineers & Antigravity AI Agents  
+**Package Manager:** `pnpm` | **Native Build:** Cargo + Tauri 2 CLI | **VCS:** Git
+
+---
+
+## 1. Change Lifecycle (Inspect -> Plan -> Implement -> Test -> Document)
+
+Every non-trivial feature, bug fix, or architectural change follows a disciplined 5-phase loop:
+
+### Phase 1: Inspect
+1. Read the relevant domain docs in `docs/` (`SYSTEM_ARCHITECTURE.md`, `DATABASE_DESIGN.md`, `CODING_STANDARDS.md`, `DESIGN_SYSTEM.md`) before touching code.
+2. Search and inspect existing TypeScript schemas, Zustand stores, Rust commands, and SQLite migrations to understand current contracts.
+3. Verify whether a change crosses the IPC boundary (TypeScript <-> Rust) or modifies persisted SQLite schemas.
+
+### Phase 2: Plan
+1. Define the exact scope: which files, schemas, migrations, and tests are impacted.
+2. If the change alters IPC payloads or `properties_json`, design the Zod schema and Rust `serde` structs together before coding.
+3. If the change modifies SQLite structure, plan a forward-only numbered migration (`src-tauri/migrations/000X_*.sql`)—never edit already-shipped migration files.
+4. For multi-file or architectural work, write a brief checklist/plan before editing.
+
+### Phase 3: Implement
+1. Keep changes modular and strictly scoped to the current milestone/task.
+2. Maintain strict parity between:
+   - `src/lib/schemas/` (Zod) and `src-tauri/src/domain/` (`serde`)
+   - UI tokens (`src/styles/tokens.css`) and `docs/DESIGN_SYSTEM.md`
+3. Run incremental typechecks and compiler checks while working (`pnpm tsc --noEmit`, `cargo check`).
+
+### Phase 4: Test & Verify
+1. Write or update unit/integration tests alongside the implementation (see `docs/TESTING_STRATEGY.md`).
+2. Run the full verification suite before concluding:
+   - Frontend: typecheck + lint + Vitest unit/component tests
+   - Backend: `cargo fmt --check` + `cargo clippy --all-targets -- -D warnings` + `cargo test`
+   - End-to-end / smoke verification in Tauri dev build when UI, IPC, or FFmpeg behavior changes.
+
+### Phase 5: Document
+1. Update `docs/` whenever an architectural boundary, database table, IPC contract, design token, or milestone status changes.
+2. Keep docstrings and inline comments focused on **why** (invariants, FFmpeg quirks, edge-case guards), not obvious syntax.
+3. Record clean Conventional Commits in Git.
+
+---
+
+## 2. Planned Repository Commands (Once Initialized)
+
+> **Note:** Scripts below define the planned commands once Milestone 1 scaffolds `package.json` and `src-tauri/`.
+
+| Task | Planned Command |
+| :--- | :--- |
+| Install JS dependencies | `pnpm install` |
+| Start Tauri + Vite dev app | `pnpm tauri dev` |
+| TypeScript check | `pnpm typecheck` (`tsc --noEmit`) |
+| Frontend lint / format | `pnpm lint` |
+| Frontend tests | `pnpm test` (`vitest run`) |
+| Rust format check | `cargo fmt --manifest-path src-tauri/Cargo.toml --check` |
+| Rust lint | `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` |
+| Rust tests | `cargo test --manifest-path src-tauri/Cargo.toml` |
+| Production macOS bundle | `pnpm tauri build` |
+
+---
+
+## 3. Branching & PR Hygiene
+
+- `main`: Always buildable, passes `typecheck`, `vitest`, `clippy`, and `cargo test`.
+- Feature branches: `feat/<milestone-or-topic>` (e.g., `feat/m2-media-import`, `fix/timeline-snap-edge`).
+- Avoid committing temporary renders, large sample videos, `.db` files, or generated cache artifacts (enforce via `.gitignore`).
