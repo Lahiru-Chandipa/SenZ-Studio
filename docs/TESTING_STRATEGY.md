@@ -46,9 +46,14 @@
 
 ## 3. Verification Gates Before Completion
 
-A task is **not complete** until all applicable checks pass after the final edit:
+### Active Checks (Current Scaffold)
 1. `pnpm typecheck` passes with 0 errors.
-2. `pnpm test` passes with 0 skipped/failing assertions in modified modules.
-3. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` pass with 0 warnings.
-4. `cargo test` passes with 0 failures.
-5. For UI/UX, SVG overlay, or export changes, launch `pnpm tauri dev` and visually verify the preview and exported `.mp4` output directly.
+2. `pnpm build` completes cleanly.
+3. `cargo fmt --manifest-path src-tauri/Cargo.toml --check` passes with 0 diffs.
+4. `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` passes with 0 warnings.
+5. `cargo test --manifest-path src-tauri/Cargo.toml` passes with 0 failures.
+6. `pnpm tauri dev` launches the native macOS desktop window cleanly.
+
+### Planned Additional Gates (As Modules Are Added)
+- `pnpm lint` and `pnpm test` (`vitest`) once linting and frontend test tooling are installed.
+- SQLite migration/backup tests, SVG overlay parity checks, and local FFmpeg export verification.

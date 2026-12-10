@@ -2,8 +2,8 @@
 
 **SenZ Studio** is a professional, local-first, offline-capable macOS desktop video editor purpose-built for creating **ranking-style videos**, designed on a modular NLE architecture that scales into a general-purpose desktop video editor.
 
-> **Project Status:** **Milestone 0 — Documentation Foundation & Architecture Baseline Complete.**  
-> Application scaffolding and source code implementation have not yet started; see [docs/ROADMAP.md](docs/ROADMAP.md) for the implementation plan.
+> **Project Status:** **Milestone 1, Step 1 — Application Scaffolding Complete.**  
+> The Tauri 2 + React + Vite + TypeScript + Tailwind CSS desktop shell is scaffolded and verified on macOS. Hybrid SQLite persistence, Project Hub, timeline editing, and FFmpeg pipelines are not yet implemented; see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ---
 
@@ -39,12 +39,31 @@ SenZ-Studio/
 ├── AGENTS.md                   # Engineering guide for AI agents & contributors
 ├── README.md                   # Project overview & documentation index
 ├── .agent/rules/               # Always-on Antigravity workspace rules
-├── docs/                       # Complete architecture, design, DB & roadmap specs
+├── docs/                       # Architecture, design, DB & roadmap specs
 ├── assets/                     # Static app assets (icons, fonts, bundled presets)
-└── scripts/                    # Developer & build helper scripts
+├── scripts/                    # Developer & build helper scripts
+├── index.html                  # Vite HTML entry point
+├── package.json                # pnpm workspace manifest & scripts
+├── tsconfig.json               # Strict TypeScript configuration
+├── vite.config.ts              # Vite + React + Tailwind v4 configuration
+├── src/                        # React + TypeScript frontend
+│   ├── main.tsx                # React 19 mount entry point
+│   ├── app/                    # App shell and temporary verification screen
+│   └── styles/tokens.css       # Design system CSS variables & Tailwind theme
+└── src-tauri/                  # Tauri 2 + Rust native backend
+    ├── Cargo.toml              # Rust crate manifest
+    ├── tauri.conf.json         # Tauri window, bundle & CSP configuration
+    ├── capabilities/           # Scoped Tauri 2 capability manifests
+    └── src/                    # Rust entry points (main.rs, lib.rs)
 ```
 
-*(Frontend `src/` and Tauri backend `src-tauri/` will be scaffolded in **Milestone 1**.)*
+### Active Development Commands
+
+```bash
+pnpm install        # Install frontend dependencies
+pnpm typecheck      # Run TypeScript strict typecheck (tsc --noEmit)
+pnpm tauri dev      # Launch Vite dev server + native macOS Tauri window
+```
 
 ---
 

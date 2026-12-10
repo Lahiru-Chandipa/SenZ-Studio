@@ -43,21 +43,26 @@ Every non-trivial feature, bug fix, or architectural change follows a discipline
 
 ---
 
-## 2. Planned Repository Commands (Once Initialized)
+## 2. Repository Commands
 
-> **Note:** Scripts below define the planned commands once Milestone 1 scaffolds `package.json` and `src-tauri/`. Local `ffmpeg` and `ffprobe` must be installed on the developer machine for Milestones 2–6.
+> **Note:** Local `ffmpeg` and `ffprobe` must be installed on the developer machine for Milestones 2–6.
 
-| Task | Planned Command |
+### Active Commands (Configured Now)
+| Task | Command |
 | :--- | :--- |
 | Install JS dependencies | `pnpm install` |
-| Start Tauri + Vite dev app | `pnpm tauri dev` |
-| TypeScript check | `pnpm typecheck` (`tsc --noEmit`) |
-| Frontend lint / format | `pnpm lint` |
-| Frontend tests | `pnpm test` (`vitest run`) |
+| Start Vite dev server only | `pnpm dev` |
+| Start Tauri + Vite desktop app | `pnpm tauri dev` |
+| TypeScript strict check | `pnpm typecheck` (`tsc --noEmit`) |
+| Typecheck + production Vite build | `pnpm build` |
 | Rust format check | `cargo fmt --manifest-path src-tauri/Cargo.toml --check` |
 | Rust lint | `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` |
 | Rust tests | `cargo test --manifest-path src-tauri/Cargo.toml` |
 | Development macOS bundle | `pnpm tauri build` |
+
+### Planned Commands (Upcoming Milestones)
+- `pnpm lint` — ESLint / Biome frontend linting (not yet configured)
+- `pnpm test` — Vitest unit and component test suite (not yet configured)
 
 ---
 

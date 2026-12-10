@@ -82,9 +82,9 @@ SenZ Studio separates **interactive editorial state and live preview** from **du
 
 ---
 
-## 3. Planned Modular Directory Structure
+## 3. Repository & Planned Modular Directory Structure
 
-> **Note:** This structure defines the target implementation layout (not yet scaffolded).
+> **Status:** Root configuration (`package.json`, `tsconfig.json`, `vite.config.ts`, `index.html`), the initial React shell (`src/main.tsx`, `src/app/`, `src/styles/tokens.css`), and the Tauri 2 skeleton (`src-tauri/Cargo.toml`, `tauri.conf.json`, `capabilities/default.json`, `src/main.rs`, `src/lib.rs`) are scaffolded. Modules marked *(planned)* will be added in subsequent milestones.
 
 ```text
 SenZ-Studio/
@@ -92,37 +92,31 @@ SenZ-Studio/
 ├── docs/                        # Architecture, product, DB, design, and workflow docs
 ├── assets/                      # App icons, bundled fonts, default SFX/ranking assets
 ├── scripts/                     # Dev/build/verification scripts
+├── index.html                   # Vite HTML entry point
+├── package.json                 # pnpm manifest
+├── tsconfig.json                # Strict TypeScript compiler config
+├── vite.config.ts               # Vite + React + Tailwind v4 config
 ├── src/                         # React + TypeScript Frontend
-│   ├── app/                     # App shell, workspace layout, error boundaries, shortcuts
-│   ├── components/              # Shared low-level UI primitives (Button, Scrubber, SplitPane)
-│   ├── features/
-│   │   ├── projects/            # Project Hub, creation wizard, open/backup/relink UI
-│   │   ├── media-bin/           # Import dropzone, asset grid/list, missing-media relink flow
-│   │   ├── timeline/            # Multi-track timeline, snapping, trim/split
-│   │   ├── preview/             # Video/audio playback engine, SVG overlay canvas, transport
-│   │   ├── ranking/             # Ranking number generator, SVG badge presets, text editor
-│   │   ├── inspector/           # Context-sensitive clip/overlay/transition inspector
-│   │   └── export/              # Export presets, progress drawer, output actions
-│   ├── stores/                  # Zustand stores + Undo/Redo command history
-│   ├── lib/
-│   │   ├── ipc/                 # Typed Tauri invoke/listen client
-│   │   ├── schemas/             # Zod contracts mirroring Rust DTOs
-│   │   ├── time/                # Microsecond/frame/timecode utilities
-│   │   └── composition/         # Canonical composition evaluation & SVG overlay builder
-│   └── styles/                  # Design tokens & Tailwind CSS theme
+│   ├── main.tsx                 # React entry point
+│   ├── app/                     # AppShell & App root (currently temporary verification screen)
+│   ├── styles/tokens.css        # Design tokens & Tailwind CSS v4 theme
+│   ├── components/              # (planned) Shared low-level UI primitives
+│   ├── features/                # (planned) projects, media-bin, timeline, preview, ranking, inspector, export
+│   ├── stores/                  # (planned) Zustand stores + Undo/Redo command history
+│   └── lib/                     # (planned) ipc/, schemas/, time/, composition/
 └── src-tauri/                   # Rust Backend (Tauri 2)
+    ├── Cargo.toml               # Rust crate manifest
+    ├── tauri.conf.json          # Window, bundle & CSP configuration
     ├── capabilities/            # Tauri 2 least-privilege capability manifests
-    ├── migrations/
-    │   ├── global/              # Sequential migrations for app.db (0001_global_init.sql, ...)
-    │   └── project/             # Sequential migrations for project.db (0001_project_init.sql, ...)
+    ├── migrations/              # (planned) global/ and project/ SQLite migrations
     └── src/
         ├── main.rs / lib.rs     # App initialization & Tauri plugin registration
-        ├── error.rs             # Unified AppError serialized to IPC
-        ├── domain/              # Core Rust structs, composition model, time math, validation
-        ├── db/                  # Non-blocking rusqlite managers (GlobalDb, ProjectDb), tx, backups
-        ├── media/               # Local binary resolver, FFprobe wrapper, thumbs, waveforms, proxies
-        ├── render/              # Shared RenderPlan compiler, SVG frame rasterizer, FFmpeg runner
-        └── commands/            # Thin #[tauri::command] entrypoints per domain
+        ├── error.rs             # (planned) Unified AppError serialized to IPC
+        ├── domain/              # (planned) Core Rust structs, composition model, time math
+        ├── db/                  # (planned) Non-blocking rusqlite managers (GlobalDb, ProjectDb)
+        ├── media/               # (planned) Local binary resolver, FFprobe wrapper, caches
+        ├── render/              # (planned) RenderPlan compiler, SVG rasterizer, FFmpeg runner
+        └── commands/            # (planned) Thin #[tauri::command] entrypoints per domain
 ```
 
 ---

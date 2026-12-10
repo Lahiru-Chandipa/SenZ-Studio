@@ -1,0 +1,19 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+dist-ssr/
+
+# Rust / Tauri build outputs
+src-tauri/target/
+
+# Local SQLite databases & logs
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# macOS & editor files
+.DS_Store
+.AppleDouble
+.LSOverride
+*.swp

@@ -10,11 +10,17 @@
 
 ---
 
-## Milestone 1: App Shell, Toolchain & Hybrid Project Hub
+## Milestone 1: App Shell, Toolchain & Hybrid Project Hub *(In Progress)*
 **Goal:** Runnable Tauri 2 + React + Vite + Tailwind + Rust + Hybrid SQLite skeleton with Project creation, opening, closing, and backups.
-- Verify provisional **macOS 13+** compatibility requirements across Tauri 2 WebKit and Rust build targets.
-- Initialize `pnpm` + Vite + React + TypeScript + Tailwind CSS (`tokens.css` dark theme).
-- Initialize Tauri 2 (`src-tauri/`) with scoped capabilities and structured `AppError`.
+
+### Step 1: Initial Application Scaffolding *(Completed)*
+- Initialized `pnpm` + Vite (`8.4.2`) + React (`19.3.1`) + TypeScript (`7.0.2` strict) + Tailwind CSS (`4.3.5` with `src/styles/tokens.css` dark NLE tokens).
+- Initialized Tauri 2 (`src-tauri/`, `tauri 2.13.0`, `tauri-plugin-log 2`) with `com.senzstudio.app` bundle identifier, strict CSP, scoped `capabilities/default.json`, and minimal temporary desktop verification screen.
+- Verified Vite startup, `pnpm typecheck`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and live macOS window launch via `pnpm tauri dev`.
+
+### Step 2+: Core Infrastructure & Project Hub *(Next)*
+- Verify provisional **macOS 13+** compatibility requirements across Tauri 2 WebKit, `rusqlite` (`bundled`), and Rust build targets.
+- Add `AppError`, `vitest`, `zod`, `zustand`, and scoped Tauri plugins (`dialog`, `fs`).
 - Implement non-blocking **`rusqlite` (`bundled`)** database layer:
   - `GlobalDb` (`app.db` + `migrations/global/0001_global_init.sql`)
   - `ProjectDb` (`<ProjectDir>/project.db` + `migrations/project/0001_project_init.sql`)

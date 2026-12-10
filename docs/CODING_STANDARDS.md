@@ -20,7 +20,8 @@
 ## 2. TypeScript & React Standards
 
 ### 2.1 TypeScript
-- `strict: true`, `noUncheckedIndexedAccess: true`, `noImplicitOverride: true`, and `exactOptionalPropertyTypes` where practical.
+- `tsconfig.json` enforces `strict: true`, `noUncheckedIndexedAccess: true`, `noImplicitOverride: true`, `exactOptionalPropertyTypes: true`, `noUnusedLocals: true`, `noUnusedParameters: true`, and `noFallthroughCasesInSwitch: true`.
+- Styling uses Tailwind CSS v4 (`@tailwindcss/vite`) with design tokens declared in `src/styles/tokens.css`.
 - **No `any`:** Use `unknown` + Zod narrowing for external/IPC data.
 - **Explicit Domain Types:** Branded or semantically named types for time (`type Microseconds = number`) and IDs (`type ProjectId = string`) to prevent mixing units.
 - **Zod at Boundaries:** Every IPC response and persisted JSON payload (`properties_json`, `settings_json`) must have a Zod schema in `src/lib/schemas/`.

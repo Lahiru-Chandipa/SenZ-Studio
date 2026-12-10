@@ -36,18 +36,30 @@ To preserve SenZ Studio's local-first, zero-infrastructure guarantee, the follow
 
 ---
 
-## 3. Key Supporting Libraries (Planned)
+## 3. Key Supporting Libraries (Installed vs. Planned)
 
-> Exact versions will be locked in `package.json` and `Cargo.toml` during Milestone 1 initialization.
+### Currently Installed (Milestone 1, Step 1)
+#### Frontend (`package.json` via `pnpm 12.3.4`)
+- `react` (`19.3.1`), `react-dom` (`19.3.1`)
+- `@tauri-apps/api` (`2.13.0`), `@tauri-apps/cli` (`2.13.0`)
+- `vite` (`8.4.2`), `@vitejs/plugin-react` (`6.3.1`)
+- `typescript` (`7.0.2`), `@types/react` (`19.3.3`), `@types/react-dom` (`19.3.0`)
+- `tailwindcss` (`4.3.5`), `@tailwindcss/vite` (`4.3.5`)
 
-### Frontend (`pnpm`)
-- `@tauri-apps/api`, `@tauri-apps/plugin-dialog`, `@tauri-apps/plugin-fs`
+#### Backend (`src-tauri/Cargo.toml`, Rust `1.100.1` / Edition `2024`)
+- `tauri` (`2.13.0`), `tauri-build` (`2.8.0`)
+- `tauri-plugin-log` (`2`), `log` (`0.4`)
+- `serde` (`1.0` with `derive`), `serde_json` (`1.0`)
+
+### Planned Libraries (Not Yet Added)
+#### Frontend (`pnpm`)
+- `zustand`, `zod` (Milestone 1 Step 2+)
+- `@tauri-apps/plugin-dialog`, `@tauri-apps/plugin-fs` (Milestone 1 Step 2+ / Milestone 2)
 - `lucide-react` — Uniform 1.5px stroke iconography for dense dark NLE toolbars
 - `vitest`, `@testing-library/react`, `jsdom` — Unit and UI component tests
 
-### Backend (`Cargo.toml`)
-- `tauri` (v2), `tauri-plugin-dialog`, `tauri-plugin-fs`
-- `serde`, `serde_json` — Typed IPC serialization & versioned JSON property blobs
+#### Backend (`Cargo.toml`)
+- `tauri-plugin-dialog`, `tauri-plugin-fs`
 - `rusqlite` (`features = ["bundled", "backup"]`) — Approved embedded SQLite integration with deterministic bundled engine and online backup API
 - `thiserror` — Ergonomic structured `AppError` definitions
 - `tokio` — Async coordination and `spawn_blocking` offloading for SQLite, FFprobe, and FFmpeg

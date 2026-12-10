@@ -62,5 +62,5 @@ Follow the 5-phase engineering loop defined in `docs/DEVELOPMENT_WORKFLOW.md`:
 
 ## 4. Current Project State
 
-- **Active Milestone:** Milestone 0 (Documentation Foundation & Architecture Alignment) complete.
-- **Codebase Status:** Application source code (`package.json`, `src/`, `src-tauri/`) has **not** been initialized yet. Next step is Milestone 1 after confirming remaining open decisions.
+- **Active Milestone:** Milestone 1, Step 1 (Application Scaffolding) complete; Milestone 1, Step 2+ (Hybrid SQLite & Project Hub) pending.
+- **Codebase Status:** Initial Tauri 2 + React + Vite + TypeScript (`strict`) + Tailwind CSS v4 shell is scaffolded (`package.json`, `src/app/`, `src/styles/tokens.css`, `src-tauri/`). Linter (`pnpm lint`), test runner (`pnpm test`), `rusqlite`, Zod/Zustand, and FFmpeg modules have **not** been added yet.
