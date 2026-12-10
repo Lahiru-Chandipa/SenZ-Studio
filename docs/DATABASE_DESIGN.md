@@ -1,45 +1,118 @@
 # Database Design — SenZ Studio
 
-**Engine:** Embedded SQLite 3 (WAL mode enabled)  
-**Location:** `~/Library/Application Support/com.senzstudio.app/senz_studio.db`  
-**Core Rule:** SQLite stores project metadata, timeline structure, and asset references. **Never store video, audio, or image file binaries in SQLite.**
+**Engine:** Embedded SQLite 3 via Rust **`rusqlite` (`bundled` feature)**  
+**Topology:** Hybrid Two-Tier Storage — Global App Registry (`app.db`) + Per-Project Editing Database (`project.db`)  
+**Core Rule:** SQLite stores project metadata, registry entries, timeline structure, and validated asset references. **Never store video, audio, or image file binaries in SQLite.**
 
 ---
 
-## 1. Design Principles
+## 1. Hybrid Database Architecture
 
-1. **Foreign Keys & Integrity:** `PRAGMA foreign_keys = ON;` must be executed on every SQLite connection open.
-2. **Write-Ahead Logging (WAL):** `PRAGMA journal_mode = WAL;` and `PRAGMA synchronous = NORMAL;` enable concurrent reads during background thumbnail/export status updates without UI stalls.
-3. **Integer Microseconds (`INTEGER` / `i64`):** All timeline positions, durations, trim offsets, and transition durations are stored in microseconds (`us`, `1_000_000 = 1s`).
-4. **Hybrid Relational + Versioned JSON:** Structural relationships are normalized columns with indexes; extensible item/effect styling (`properties_json`, `settings_json`) uses versioned JSON validated by Zod (TS) and `serde` (Rust).
-5. **Forward-Only Numbered Migrations:** Schema changes live in `src-tauri/migrations/0001_*.sql`, tracked by a `schema_migrations` table.
+1. **Global Application Database (`app.db`):**
+   - **Path:** `~/Library/Application Support/com.senzstudio.app/app.db`
+   - **Purpose:** Stores the Project Registry (known projects, directory paths, cached summary metadata for the Project Hub), Recent Projects ordering, and Application Settings (e.g., default projects root, optional local FFmpeg path override, UI preferences).
+2. **Per-Project Database (`project.db`):**
+   - **Path:** `<ProjectDir>/project.db` (e.g., inside the project's structured directory alongside `project.json`, `assets/`, and `backups/`).
+   - **Purpose:** Stores all editing state for a single project (`project_config`, `media_assets`, `tracks`, `timeline_items`, `transitions`, `export_jobs`).
+   - **Why Hybrid:** Isolates project corruption risk, keeps WAL files small, enables per-project backups (`<ProjectDir>/backups/`), and makes individual projects portable without bloating a single global database.
 
 ---
 
-## 2. Entity-Relationship Overview
+## 2. `rusqlite` (`bundled`) Integration & Non-Blocking Runtime Design
 
-```text
-projects (1) ──< (N) media_assets
-   │
-   ├──< (N) tracks ──< (N) timeline_items >── (0..1) media_assets
-   │                          │
-   │                          └──< (0..2) transitions (left/right boundary)
-   │
-   └──< (N) export_jobs
+### 2.1 Why `rusqlite` (`bundled`)
+- Compiles a known, pinned SQLite version directly into the Rust binary (with FTS/JSON/backup APIs), eliminating dependency on varying host macOS `libsqlite3` builds.
+- Synchronous, deterministic transaction semantics align naturally with local desktop NLE command batches.
+
+### 2.2 Non-Blocking Execution Model
+- **Zero UI / Async Reactor Blocking:** Tauri command handlers and async tasks must **never** run `rusqlite` calls directly on the main UI thread or Tokio async worker threads.
+- **Connection Ownership:**
+  - `GlobalDb` wraps a `Mutex<rusqlite::Connection>` (or dedicated single-writer worker channel) invoked strictly inside `tokio::task::spawn_blocking`.
+  - `ProjectDb` wraps the currently open project's `rusqlite::Connection`, also accessed strictly via `tokio::task::spawn_blocking` (or a dedicated per-project DB thread), serializing write transactions cleanly.
+
+### 2.3 Connection Lifecycle & Pragmas
+Every opened SQLite connection (`app.db` and `project.db`) executes on open:
+```sql
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
+PRAGMA temp_store = MEMORY;
 ```
+- **`GlobalDb` Lifecycle:** Opened once at application startup (`lib.rs` setup), runs `migrations/global/`, remains available until app exit, and runs `PRAGMA wal_checkpoint(TRUNCATE)` on clean shutdown.
+- **`ProjectDb` Lifecycle:**
+  - Opened lazily when the user opens or creates a project; runs `migrations/project/` inside a transaction (creating an automatic pre-migration backup in `<ProjectDir>/backups/` if upgrading an existing schema version).
+  - Closed explicitly when switching projects, deleting a project, or exiting the app—running `PRAGMA wal_checkpoint(TRUNCATE)` before dropping the connection so `project.db` is self-contained on disk.
+
+### 2.4 Transaction Handling
+- All multi-step writes (project creation, timeline command batches, media import registration, asset relinking) use explicit `BEGIN IMMEDIATE` transactions via `conn.transaction_with_behavior(TransactionBehavior::Immediate)`.
+- Uncommitted transactions roll back automatically on error/drop (`Drop` guard), preserving atomic consistency.
+
+### 2.5 Forward-Only Migrations
+- Embedded via `include_str!` from `src-tauri/migrations/global/` and `src-tauri/migrations/project/`.
+- Each database maintains its own `schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`.
+- Migration runner compares `MAX(version)` against embedded scripts, applies pending migrations sequentially inside `BEGIN IMMEDIATE ... COMMIT`, and never edits previously released migration files.
+
+### 2.6 Error Mapping (`rusqlite::Error` -> `AppError`)
+Rust database modules never call `.unwrap()` or `.expect()`. Errors map deterministically to structured IPC codes:
+- `SQLITE_BUSY` / lock timeout -> `AppError::DbBusy` (`retryable: true`)
+- `SQLITE_CONSTRAINT_FOREIGNKEY` (e.g., deleting a referenced `media_asset`) -> `AppError::AssetInUse` or `AppError::DbConstraintViolation`
+- File missing / unreadable / corrupt header -> `AppError::ProjectDbNotFound` / `AppError::DbCorrupt`
+- Migration mismatch (newer DB opened by older app) -> `AppError::UnsupportedSchemaVersion`
 
 ---
 
-## 3. Core Schema Specification (Planned `0001_init.sql`)
+## 3. Global Database Schema (`app.db` — Planned `0001_global_init.sql`)
 
 ### 3.1 `schema_migrations`
-Tracks applied SQL migrations deterministically.
-- `version` (`INTEGER PRIMARY KEY`)
-- `name` (`TEXT NOT NULL`)
-- `applied_at` (`TEXT NOT NULL` — ISO-8601 UTC)
+- `version` (`INTEGER PRIMARY KEY`), `name` (`TEXT NOT NULL`), `applied_at` (`TEXT NOT NULL`)
 
-### 3.2 `projects`
-Top-level editing project record.
+### 3.2 `project_registry`
+Tracks known local projects for the Project Hub without opening every `project.db` at startup.
+
+| Column | Type | Constraints / Notes |
+| :--- | :--- | :--- |
+| `id` | `TEXT` | `PRIMARY KEY` (UUID matching `project_config.id`) |
+| `name` | `TEXT` | `NOT NULL` |
+| `project_dir` | `TEXT` | `NOT NULL UNIQUE` (canonical absolute path to `<ProjectDir>`) |
+| `width` | `INTEGER` | `NOT NULL` |
+| `height` | `INTEGER` | `NOT NULL` |
+| `fps_num` | `INTEGER` | `NOT NULL` |
+| `fps_den` | `INTEGER` | `NOT NULL` |
+| `duration_us` | `INTEGER` | `NOT NULL DEFAULT 0` (cached summary for Hub card) |
+| `preview_thumb_path` | `TEXT` | `NULL` (optional cached Hub thumbnail) |
+| `last_opened_at` | `TEXT` | `NOT NULL` (ISO-8601 UTC) |
+| `created_at` | `TEXT` | `NOT NULL` |
+| `updated_at` | `TEXT` | `NOT NULL` |
+
+Index: `idx_project_registry_last_opened ON project_registry(last_opened_at DESC)`.
+
+### 3.3 `app_settings`
+Key-value settings table for application-level preferences.
+
+| Column | Type | Constraints / Notes |
+| :--- | :--- | :--- |
+| `key` | `TEXT` | `PRIMARY KEY` (e.g. `'default_projects_root'`, `'ffmpeg_path_override'`) |
+| `value_json` | `TEXT` | `NOT NULL` |
+| `updated_at` | `TEXT` | `NOT NULL` |
+
+---
+
+## 4. Per-Project Database Schema (`project.db` — Planned `0001_project_init.sql`)
+
+```text
+project_config (1 row)
+media_assets (1) ──< (0..N) timeline_items >── (1) tracks
+                                   │
+                                   └──< (0..2) transitions
+export_jobs (standalone audit log per project)
+```
+
+### 4.1 `schema_migrations`
+- `version` (`INTEGER PRIMARY KEY`), `name` (`TEXT NOT NULL`), `applied_at` (`TEXT NOT NULL`)
+
+### 4.2 `project_config`
+Single-row configuration table (`id` matches `project_registry.id` in `app.db`).
 
 | Column | Type | Constraints / Notes |
 | :--- | :--- | :--- |
@@ -50,23 +123,22 @@ Top-level editing project record.
 | `fps_num` | `INTEGER` | `NOT NULL DEFAULT 30` |
 | `fps_den` | `INTEGER` | `NOT NULL DEFAULT 1` |
 | `background_color` | `TEXT` | `NOT NULL DEFAULT '#000000'` |
-| `settings_json` | `TEXT` | `NOT NULL DEFAULT '{}'` (ranking defaults, snap config, schema_version) |
-| `last_opened_at` | `TEXT` | `NOT NULL` (ISO-8601 UTC) |
+| `settings_json` | `TEXT` | `NOT NULL DEFAULT '{}'` (ranking defaults, snap config, `schemaVersion`) |
 | `created_at` | `TEXT` | `NOT NULL` |
 | `updated_at` | `TEXT` | `NOT NULL` |
 
-### 3.3 `media_assets`
-Metadata and filesystem pointer for imported local files.
+### 4.3 `media_assets`
+Metadata and validated external filesystem pointer for imported local files.
 
 | Column | Type | Constraints / Notes |
 | :--- | :--- | :--- |
 | `id` | `TEXT` | `PRIMARY KEY` (UUID) |
-| `project_id` | `TEXT` | `NOT NULL REFERENCES projects(id) ON DELETE CASCADE` |
 | `kind` | `TEXT` | `NOT NULL CHECK (kind IN ('video', 'image', 'audio'))` |
 | `display_name` | `TEXT` | `NOT NULL` |
-| `file_path` | `TEXT` | `NOT NULL` (absolute canonical local path) |
+| `storage_mode` | `TEXT` | `NOT NULL DEFAULT 'external' CHECK (storage_mode IN ('external', 'project_local'))` |
+| `file_path` | `TEXT` | `NOT NULL` (canonical absolute path if `external`, or relative to `<ProjectDir>/assets/` if `project_local`) |
 | `file_size_bytes` | `INTEGER` | `NOT NULL` |
-| `content_hash` | `TEXT` | `NOT NULL` (fast partial SHA-256 for relink matching) |
+| `content_hash` | `TEXT` | `NOT NULL` (fast partial SHA-256 for missing-media relink verification) |
 | `duration_us` | `INTEGER` | `NULL` for images; `>= 0` for video/audio |
 | `width` | `INTEGER` | `NULL` for audio |
 | `height` | `INTEGER` | `NULL` for audio |
@@ -80,15 +152,12 @@ Metadata and filesystem pointer for imported local files.
 | `is_missing` | `INTEGER` | `NOT NULL DEFAULT 0` |
 | `imported_at` | `TEXT` | `NOT NULL` |
 
-Index: `idx_media_assets_project_id ON media_assets(project_id)`.
-
-### 3.4 `tracks`
+### 4.4 `tracks`
 Ordered timeline lanes.
 
 | Column | Type | Constraints / Notes |
 | :--- | :--- | :--- |
 | `id` | `TEXT` | `PRIMARY KEY` (UUID) |
-| `project_id` | `TEXT` | `NOT NULL REFERENCES projects(id) ON DELETE CASCADE` |
 | `kind` | `TEXT` | `NOT NULL CHECK (kind IN ('video', 'overlay', 'audio'))` |
 | `name` | `TEXT` | `NOT NULL` (e.g. `"Video 1"`, `"Ranks & Text"`, `"BGM"`) |
 | `order_index` | `INTEGER` | `NOT NULL` (stacking/display order) |
@@ -98,20 +167,19 @@ Ordered timeline lanes.
 | `is_hidden` | `INTEGER` | `NOT NULL DEFAULT 0` |
 | `created_at` | `TEXT` | `NOT NULL` |
 
-Index: `idx_tracks_project_order ON tracks(project_id, order_index)`.
+Index: `idx_tracks_order ON tracks(order_index)`.
 
-### 3.5 `timeline_items`
+### 4.5 `timeline_items`
 All placed clips, ranking cards, and text overlays on tracks.
 
 | Column | Type | Constraints / Notes |
 | :--- | :--- | :--- |
 | `id` | `TEXT` | `PRIMARY KEY` (UUID) |
-| `project_id` | `TEXT` | `NOT NULL REFERENCES projects(id) ON DELETE CASCADE` |
 | `track_id` | `TEXT` | `NOT NULL REFERENCES tracks(id) ON DELETE CASCADE` |
 | `media_asset_id` | `TEXT` | `NULL REFERENCES media_assets(id) ON DELETE RESTRICT` |
 | `item_kind` | `TEXT` | `NOT NULL CHECK (item_kind IN ('video_clip', 'image_clip', 'audio_clip', 'ranking_overlay', 'text_overlay'))` |
 | `label` | `TEXT` | `NOT NULL DEFAULT ''` |
-| `start_us` | `INTEGER` | `NOT NULL CHECK (start_us >= 0)` (position on timeline) |
+| `start_us` | `INTEGER` | `NOT NULL CHECK (start_us >= 0)` |
 | `duration_us` | `INTEGER` | `NOT NULL CHECK (duration_us > 0)` |
 | `source_in_us` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (source_in_us >= 0)` |
 | `source_out_us` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (source_out_us >= 0)` |
@@ -123,23 +191,20 @@ All placed clips, ranking cards, and text overlays on tracks.
 | `created_at` | `TEXT` | `NOT NULL` |
 | `updated_at` | `TEXT` | `NOT NULL` |
 
-Indexes:
-- `idx_timeline_items_project ON timeline_items(project_id)`
-- `idx_timeline_items_track_start ON timeline_items(track_id, start_us)`
+Index: `idx_timeline_items_track_start ON timeline_items(track_id, start_us)`.
 
 #### `properties_json` Contract (Schema Versioned)
-Every `properties_json` object carries `"schemaVersion": 1` plus type-specific fields:
+Every `properties_json` object carries `"schemaVersion": 1` plus shared composition fields consumed by both Preview and Export:
 - **Visual clips (`video_clip`, `image_clip`):** `transform` (`x`, `y`, `scale`, `fitMode: 'cover' | 'contain' | 'fill'`, `opacity`), `enterAnimation`, `exitAnimation`.
-- **Ranking overlays (`ranking_overlay`):** `rankNumber` / `rankLabel`, `title`, `subtitle`, `presetId`, `style` (font, size, color, badgeColor, radius, shadow), `position`, `enterAnimation`, `exitAnimation`.
-- **Text overlays (`text_overlay`):** `text`, `style`, `position`, `enterAnimation`, `exitAnimation`.
+- **Ranking overlays (`ranking_overlay`):** `rankNumber` / `rankLabel`, `title`, `subtitle`, `presetId`, `svgTemplateId`, `style` (fontFamily, fontSize, color, badgeColor, radius, shadow), `layoutBox` (`x`, `y`, `width`, `height`), `enterAnimation`, `exitAnimation`.
+- **Text overlays (`text_overlay`):** `text`, `svgTemplateId`, `style`, `layoutBox`, `enterAnimation`, `exitAnimation`.
 
-### 3.6 `transitions`
-Transitions bound to a clip edge or clip boundary.
+### 4.6 `transitions`
+Transitions bound to clip edges/boundaries.
 
 | Column | Type | Constraints / Notes |
 | :--- | :--- | :--- |
 | `id` | `TEXT` | `PRIMARY KEY` (UUID) |
-| `project_id` | `TEXT` | `NOT NULL REFERENCES projects(id) ON DELETE CASCADE` |
 | `track_id` | `TEXT` | `NOT NULL REFERENCES tracks(id) ON DELETE CASCADE` |
 | `from_item_id` | `TEXT` | `NULL REFERENCES timeline_items(id) ON DELETE CASCADE` |
 | `to_item_id` | `TEXT` | `NULL REFERENCES timeline_items(id) ON DELETE CASCADE` |
@@ -147,13 +212,12 @@ Transitions bound to a clip edge or clip boundary.
 | `duration_us` | `INTEGER` | `NOT NULL CHECK (duration_us > 0)` |
 | `properties_json` | `TEXT` | `NOT NULL DEFAULT '{}'` |
 
-### 3.7 `export_jobs`
-Local export audit trail and last-used preset recall.
+### 4.7 `export_jobs`
+Per-project local export history and preset recall.
 
 | Column | Type | Constraints / Notes |
 | :--- | :--- | :--- |
 | `id` | `TEXT` | `PRIMARY KEY` (UUID) |
-| `project_id` | `TEXT` | `NOT NULL REFERENCES projects(id) ON DELETE CASCADE` |
 | `output_path` | `TEXT` | `NOT NULL` |
 | `preset_id` | `TEXT` | `NOT NULL` |
 | `status` | `TEXT` | `NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'cancelled', 'failed'))` |
@@ -163,8 +227,9 @@ Local export audit trail and last-used preset recall.
 
 ---
 
-## 4. Deletion & Cache Consistency Rules
+## 5. Deletion, Backup & Consistency Rules
 
-- **Removing a Media Asset (`media_assets`):** Prevented (`ON DELETE RESTRICT`) while referenced by active `timeline_items`; UI offers "Remove from Timeline & Delete Asset" or blocks with an explicit prompt.
-- **Deleting a Project:** Cascades in SQLite (`projects` -> `tracks`, `media_assets`, `timeline_items`, `transitions`, `export_jobs`) and triggers Rust cleanup of `~/Library/Caches/com.senzstudio.app/projects/<project_id>/`—never touching original user source files.
-- **Undo/Redo Persistence:** Undo/Redo operates on timeline commands in memory and commits resulting `timeline_items` / `transitions` state atomically to SQLite inside a single `BEGIN IMMEDIATE ... COMMIT` transaction.
+- **Removing a Media Asset (`media_assets`):** Prevented (`ON DELETE RESTRICT`) while referenced by active `timeline_items`; UI prompts before cascading removal.
+- **Deleting a Project:** Removes its entry from `app.db` (`project_registry`), deletes `<ProjectDir>` (never deleting external user source files), and cleans up `~/Library/Caches/com.senzstudio.app/projects/<project_id>/`.
+- **Backups:** Created inside `<ProjectDir>/backups/` using SQLite's online backup API (`rusqlite::backup::Backup`) or `VACUUM INTO` so backups are atomic and safe even under WAL mode.
+- **Registry Sync:** When `project.db` updates project name, resolution, FPS, or timeline duration, `GlobalDb` updates the corresponding summary row in `app.db` (`project_registry`).

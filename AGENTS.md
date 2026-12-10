@@ -1,6 +1,6 @@
 # AGENTS.md — SenZ Studio Engineering Guide
 
-Welcome to **SenZ Studio**, a local-first, offline-capable macOS desktop video editor built with **Tauri 2, React, TypeScript, Tailwind CSS, Zustand, Zod, Rust, SQLite, FFmpeg, and FFprobe**.
+Welcome to **SenZ Studio**, a local-first, offline-capable macOS desktop video editor built with **Tauri 2, React, TypeScript, Tailwind CSS, Zustand, Zod, Rust, SQLite (`rusqlite` bundled), FFmpeg, and FFprobe**.
 
 Its primary v1 mission is a fast, complete workflow for creating **ranking-style videos**, backed by a clean modular NLE architecture that grows without rewrites.
 
@@ -8,13 +8,20 @@ Its primary v1 mission is a fast, complete workflow for creating **ranking-style
 
 ## 1. Non-Negotiable Constraints
 
-1. **Offline & Local-First:** No SaaS, no mandatory cloud services, no external DB servers (PostgreSQL/Docker).
-2. **Media Stays on Disk:** SQLite (`~/Library/Application Support/com.senzstudio.app/senz_studio.db`) stores metadata and timeline structure only. Source video/image/audio files stay in user folders; derived thumbnails, waveforms, and proxies live in `~/Library/Caches/com.senzstudio.app/`.
-3. **Integer Microsecond Timebase:** All timeline times (`start_us`, `duration_us`, `source_in_us`, `source_out_us`) use integer microseconds (`i64` in Rust, `number` in TS). Never use floating-point seconds in editing logic or persistence.
-4. **Strict Process Boundaries:**
+1. **Offline & Local-First:** No SaaS, no mandatory cloud services, no external DB servers (PostgreSQL/Docker). Target platform is macOS (**macOS 13+** provisional pending compatibility verification).
+2. **Hybrid Storage & External Media:**
+   - Global app registry and settings live in `~/Library/Application Support/com.senzstudio.app/app.db`.
+   - Each project lives in a structured `<ProjectDir>` with its own `project.db`, `project.json`, `assets/`, and `backups/`.
+   - Large source media files stay in user folders and are referenced by validated path + content hash—never stored as BLOBs in SQLite and never duplicated unnecessarily.
+   - Regenerable thumbnails, waveforms, and proxies live in `~/Library/Caches/com.senzstudio.app/projects/<project_id>/`.
+3. **Integer Microsecond Timebase:** All timeline times (`start_us`, `duration_us`, `source_in_us`, `source_out_us`, transition durations) use integer microseconds (`i64` in Rust, `number` in TS) paired with rational FPS (`fps_num`, `fps_den`). Never use floating-point seconds in editing logic or persistence.
+4. **Non-Blocking `rusqlite` (`bundled`) Discipline:** Run all SQLite operations off the UI/async reactor thread (`tokio::task::spawn_blocking` or dedicated DB worker), use `BEGIN IMMEDIATE` for writes, enable `PRAGMA foreign_keys = ON` + `WAL`, run `wal_checkpoint(TRUNCATE)` on project close, and map errors to `AppError`.
+5. **Shared Composition & Overlay Consistency:** Preview and export must read from the same canonical composition and overlay visual definitions (evaluating an SVG-based overlay pipeline rasterized into transparent frames for FFmpeg). Never claim pixel parity without empirical visual tests.
+6. **Distribution-Independent Local FFmpeg:** Use locally installed `ffmpeg` and `ffprobe` during development behind a Rust `BinaryResolver`/`RenderEngine` abstraction. Do not bundle FFmpeg binaries until the pre-packaging licensing review is complete.
+7. **Strict Process Boundaries & Approved Stack:**
    - React/TS UI owns layout, Zustand stores, undo/redo command history, and interactive preview rendering.
-   - Rust owns SQLite transactions/migrations, filesystem safety, FFprobe probing, cache generation, and FFmpeg export rendering.
-5. **Zero Unapproved Stack Changes:** Stick to the approved stack in `docs/TECH_STACK.md`.
+   - Rust owns SQLite transactions/migrations, filesystem safety, FFprobe probing, cache generation, SVG rasterization, and FFmpeg export rendering.
+   - Stick to the approved stack in `docs/TECH_STACK.md`.
 
 ---
 
@@ -23,13 +30,13 @@ Its primary v1 mission is a fast, complete workflow for creating **ranking-style
 Follow the 5-phase engineering loop defined in `docs/DEVELOPMENT_WORKFLOW.md`:
 
 1. **Inspect:** Read the relevant `docs/` files and search existing code before making changes. Never assume a schema or IPC contract—verify it in `src/lib/schemas/` and `src-tauri/src/domain/`.
-2. **Plan:** For any task touching multiple layers (UI + IPC + Rust + SQLite), state the exact files, Zod/serde DTO updates, and forward-only SQL migration (`000X_*.sql`) before editing.
+2. **Plan:** For any task touching multiple layers (UI + IPC + Rust + SQLite), state the exact files, Zod/serde DTO updates, and forward-only SQL migration (`migrations/global/000X_*.sql` or `migrations/project/000X_*.sql`) before editing.
 3. **Implement:**
    - Keep React components decoupled from raw Tauri `invoke` calls (use `src/lib/ipc/`).
    - Keep `#[tauri::command]` handlers thin; place business logic in `domain/`, `db/`, `media/`, and `render/`.
-   - Never use `unwrap()`/`expect()` in Rust production code, `any` in TypeScript, or shell string interpolation for FFmpeg.
+   - Never use `unwrap()`/`expect()` in Rust production code, `any` in TypeScript, or shell string interpolation (`sh -c`) for FFmpeg.
    - Follow `docs/DESIGN_SYSTEM.md` tokens and `tabular-nums` for all timecodes.
-4. **Test:** Add unit/integration tests for every new invariant (timeline math, migrations, FFmpeg `RenderPlan`). Run all checks (`pnpm typecheck`, `pnpm test`, `cargo fmt --check`, `cargo clippy`, `cargo test`) after your final edit and report exact observed results.
+4. **Test:** Add unit/integration tests for every new invariant (timeline math, hybrid DB migrations/backups, SVG overlay parity, FFmpeg `RenderPlan`). Run all checks (`pnpm typecheck`, `pnpm test`, `cargo fmt --check`, `cargo clippy`, `cargo test`) after your final edit and report exact observed results.
 5. **Document:** Update the corresponding `docs/*.md` file whenever you change architecture, schema, UI tokens, or complete a milestone in `docs/ROADMAP.md`.
 
 ---
@@ -39,15 +46,15 @@ Follow the 5-phase engineering loop defined in `docs/DEVELOPMENT_WORKFLOW.md`:
 | Document | Purpose |
 | :--- | :--- |
 | [docs/PRODUCT_REQUIREMENTS.md](docs/PRODUCT_REQUIREMENTS.md) | v1 9-step ranking-video workflow, non-functional requirements, out-of-scope rules |
-| [docs/SYSTEM_ARCHITECTURE.md](docs/SYSTEM_ARCHITECTURE.md) | Process boundaries, planned directory layout, data flows, key architectural decisions |
-| [docs/TECH_STACK.md](docs/TECH_STACK.md) | Approved stack, anti-stack, planned crates/packages, FFmpeg sidecar strategy |
-| [docs/DATABASE_DESIGN.md](docs/DATABASE_DESIGN.md) | SQLite WAL config, ER diagram, table schemas, `properties_json` contract |
+| [docs/SYSTEM_ARCHITECTURE.md](docs/SYSTEM_ARCHITECTURE.md) | Process boundaries, hybrid storage lifecycle, shared composition/SVG pipeline, layout |
+| [docs/TECH_STACK.md](docs/TECH_STACK.md) | Approved stack, `rusqlite` bundled, local FFmpeg dev policy, licensing review gate |
+| [docs/DATABASE_DESIGN.md](docs/DATABASE_DESIGN.md) | `app.db` & `project.db` schemas, `rusqlite` lifecycle/tx/errors, WAL & backups |
 | [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) | Dark NLE color tokens, typography (`tabular-nums`), spacing, track colors |
 | [docs/UI_UX_GUIDELINES.md](docs/UI_UX_GUIDELINES.md) | 4-zone NLE layout, ranking-first UX, timeline snapping, macOS shortcuts |
-| [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) | TypeScript, React/Zustand, Rust (`AppError`), SQL, and Git commit standards |
+| [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) | TypeScript, React/Zustand, Rust (`AppError`, blocking DB), SQL, Git standards |
 | [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md) | 5-phase change workflow and planned repository commands |
-| [docs/TESTING_STRATEGY.md](docs/TESTING_STRATEGY.md) | Testing pyramid, timeline/DB/FFmpeg invariants, verification gates |
-| [docs/SECURITY.md](docs/SECURITY.md) | Tauri 2 capabilities, subprocess escaping, read-only source media safety |
+| [docs/TESTING_STRATEGY.md](docs/TESTING_STRATEGY.md) | Testing pyramid, timeline/hybrid-DB/SVG-parity/FFmpeg invariants, verification gates |
+| [docs/SECURITY.md](docs/SECURITY.md) | Tauri 2 capabilities, local FFmpeg execution safety, read-only source media safety |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Milestone 0 through Milestone 6 (v1) and post-v1 extensions |
 | [.agent/rules/project-rules.md](.agent/rules/project-rules.md) | Always-on Antigravity enforcement rules |
 
@@ -55,5 +62,5 @@ Follow the 5-phase engineering loop defined in `docs/DEVELOPMENT_WORKFLOW.md`:
 
 ## 4. Current Project State
 
-- **Active Milestone:** Milestone 0 (Documentation Foundation) complete.
-- **Codebase Status:** Application source code (`package.json`, `src/`, `src-tauri/`) has **not** been initialized yet. Next step is Milestone 1 after user review of open architectural decisions.
+- **Active Milestone:** Milestone 0 (Documentation Foundation & Architecture Alignment) complete.
+- **Codebase Status:** Application source code (`package.json`, `src/`, `src-tauri/`) has **not** been initialized yet. Next step is Milestone 1 after confirming remaining open decisions.

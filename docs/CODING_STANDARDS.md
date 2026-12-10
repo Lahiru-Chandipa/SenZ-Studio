@@ -1,7 +1,7 @@
 # Coding Standards — SenZ Studio
 
 **Languages:** TypeScript (React frontend), Rust (Tauri 2 backend), SQL (SQLite migrations)  
-**Guiding Principle:** Predictable, strongly typed, modular code that treats timeline timing and media processing as safety-critical domains.
+**Guiding Principle:** Predictable, strongly typed, modular code that treats timeline timing, database durability, and media processing as safety-critical domains.
 
 ---
 
@@ -10,7 +10,8 @@
 1. **Modularity Over Monoliths:** Organize frontend code by feature (`src/features/<domain>`) and backend code by layer/domain (`commands/`, `db/`, `media/`, `render/`, `domain/`). Keep files focused (~300 lines soft cap; split when responsibilities diverge).
 2. **No Silent Failures:** Errors must be typed, contextualized, logged, and surfaced cleanly to the user. Never swallow exceptions with empty `catch {}` blocks.
 3. **Single Source of Truth for Time:** Never represent timeline time in floating-point seconds inside persisted state or editing logic. Always use integer microseconds (`number` safe up to ~285 years in JS `MAX_SAFE_INTEGER`, `i64` in Rust) with suffixes `_us` (e.g., `start_us`, `duration_us`, `source_in_us`).
-4. **No Cross-Layer Leakage:**
+4. **Shared Visual Composition Contracts:** Never duplicate layout, transform, or ranking-badge styling defaults independently in preview React components and Rust export compilers; both must derive from the shared composition schema (`properties_json` / `Composition` DTOs).
+5. **No Cross-Layer Leakage:**
    - React components must not call `@tauri-apps/api/core` (`invoke`) directly; use `src/lib/ipc/` client functions.
    - Tauri `#[tauri::command]` functions must stay thin: validate input, call domain/service functions, map errors, return DTOs. No raw SQL or FFmpeg CLI construction inside command handlers.
 
@@ -54,12 +55,17 @@
   ```
 - **Checked Arithmetic:** Use `checked_add`, `checked_sub`, or `.saturating_sub(0)` for microsecond calculations to avoid integer overflow or negative timestamps.
 
-### 3.2 Concurrency & Process Hygiene
-- Offload blocking SQLite queries and all FFprobe/FFmpeg executions from the Tauri main UI thread onto Tokio blocking tasks or dedicated async workers.
-- Pass child process arguments strictly via `Command::args([...])`.
-- Clean up temporary render files and terminate active FFmpeg child processes on cancellation or shutdown.
+### 3.2 `rusqlite` & Non-Blocking Concurrency
+- **Never block the UI or Tokio async runtime:** Execute all `GlobalDb` and `ProjectDb` `rusqlite` queries/transactions inside `tokio::task::spawn_blocking` (or dedicated DB worker threads).
+- **Explicit Write Transactions:** Wrap multi-step writes in `TransactionBehavior::Immediate` (`BEGIN IMMEDIATE`) so locks fail deterministically or complete atomically.
+- **Clean Lifecycle:** Run `PRAGMA wal_checkpoint(TRUNCATE)` when closing a `ProjectDb` before dropping the connection.
+- **Error Mapping:** Map `rusqlite::Error` variants explicitly to semantic `AppError` codes (`DbBusy`, `AssetInUse`, `DbConstraintViolation`, `DbCorrupt`, `UnsupportedSchemaVersion`).
 
-### 3.3 Formatting & Linting
+### 3.3 Subprocess & Process Hygiene
+- Resolve local `ffmpeg`/`ffprobe` binaries via the `BinaryResolver` abstraction and pass child process arguments strictly via `Command::args([...])` (never `/bin/sh -c`).
+- Clean up temporary render/frame files and terminate active FFmpeg child processes on cancellation or shutdown.
+
+### 3.4 Formatting & Linting
 - `cargo fmt --check` must pass with zero diffs.
 - `cargo clippy --all-targets -- -D warnings` must pass with zero warnings.
 
@@ -70,7 +76,7 @@
 - Table and column names use `snake_case`.
 - Primary keys are UUID strings (`id TEXT PRIMARY KEY`).
 - Timestamps use ISO-8601 UTC text (`created_at`, `updated_at`) for audit columns and integer microseconds (`*_us`) for media/timeline durations.
-- Every multi-row mutation runs inside an explicit transaction.
+- Keep migrations strictly separated into `src-tauri/migrations/global/` (`app.db`) and `src-tauri/migrations/project/` (`project.db`); never modify shipped migration files.
 - All queries use parameterized bindings (`params![]`); string concatenation in SQL is prohibited.
 
 ---
@@ -80,6 +86,6 @@
 - Use **Conventional Commits**:
   - `feat(timeline): support splitting clip at playhead`
   - `fix(media): handle missing audio stream in ffprobe parser`
-  - `docs(architecture): clarify microsecond timebase`
+  - `docs(architecture): update hybrid storage and svg overlay baseline`
   - `chore(ci): add clippy and tsc checks`
 - Keep PRs/commits focused on one logical change; avoid mixing refactoring with feature behavior changes.

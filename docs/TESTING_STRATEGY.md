@@ -1,6 +1,6 @@
 # Testing Strategy — SenZ Studio
 
-**Objective:** Guarantee timeline math precision, SQLite persistence integrity, reliable FFprobe/FFmpeg execution, and regression-free UI editing workflows.
+**Objective:** Guarantee timeline math precision, hybrid SQLite persistence integrity, reliable local FFprobe/FFmpeg execution, empirically verified preview/export visual consistency, and regression-free UI editing workflows.
 
 ---
 
@@ -8,11 +8,12 @@
 
 | Layer | Tools | Scope & Speed |
 | :--- | :--- | :--- |
-| **Pure Domain Unit Tests (TS & Rust)** | `vitest`, `cargo test` | Timecode math, frame snapping, timeline trim/split/overlap validation, composition evaluation at time `t`, FFmpeg filtergraph string generation. Fast (<1s). |
-| **Persistence & Migration Tests (Rust)** | `cargo test` + in-memory / temp-dir SQLite | Running all migrations from scratch, foreign-key cascades, transaction rollback, repository CRUD. |
-| **Media & Render Integration Tests (Rust)** | `cargo test` + tiny synthetic fixtures (`ffmpeg -f lavfi`) | Probing real media with `ffprobe`, generating thumbnails/waveforms, executing short 1–2s `ffmpeg` test exports and verifying output streams with `ffprobe`. |
+| **Pure Domain Unit Tests (TS & Rust)** | `vitest`, `cargo test` | Timecode math, frame snapping, timeline trim/split/overlap validation, shared composition evaluation at time `t`, FFmpeg `RenderPlan` generation. Fast (<1s). |
+| **Hybrid Persistence & Migration Tests (Rust)** | `cargo test` + temp-dir SQLite (`rusqlite` bundled) | Running `migrations/global/` (`app.db`) and `migrations/project/` (`project.db`), `BEGIN IMMEDIATE` rollback, WAL checkpoint on close, online backup snapshots, `ON DELETE RESTRICT` asset checks. |
+| **SVG Overlay & Visual Parity Tests** | `vitest`, `cargo test` + rasterized frame pixel-diff checks | Verifying SVG template generation from shared `properties_json`, transparent RGBA/PNG rasterization, font fallback behavior, and visual similarity against WebView preview snapshots. |
+| **Media & Render Integration Tests (Rust)** | `cargo test` + tiny synthetic fixtures (`ffmpeg -f lavfi`) | Local `BinaryResolver`, probing real media with local `ffprobe`, generating thumbnails/waveforms, executing short 1–2s `ffmpeg` test exports with rasterized overlay frames and verifying output streams. |
 | **Frontend Component & Store Tests (TS)** | `vitest` + `@testing-library/react` | Zustand store actions + Undo/Redo stack, Zod schema validation, Inspector & Ranking builder state transitions. |
-| **Desktop E2E Smoke Verification** | Tauri dev build + manual / scripted checklists | Full 9-step v1 workflow on macOS (import -> arrange -> rank -> export -> play output). |
+| **Desktop E2E Smoke Verification** | Tauri dev build + manual / scripted checklists | Full 9-step v1 workflow on macOS (create -> import -> arrange -> rank -> export -> play output + backup/relink checks). |
 
 ---
 
@@ -24,15 +25,22 @@
 - Frame snapping is idempotent: `snapToFrame(snapToFrame(t, fps), fps) === snapToFrame(t, fps)`.
 - Undo followed by Redo restores bit-for-bit identical timeline state.
 
-### 2.2 SQLite Integrity
-- Migrations apply cleanly on a fresh database (`0001_init.sql` -> latest).
-- Deleting a `project` cascades to `tracks`, `timeline_items`, `transitions`, `media_assets`, and `export_jobs`.
-- Attempting to delete a `media_asset` still referenced by a `timeline_item` returns a structured `AppError` rather than leaving dangling references.
+### 2.2 Hybrid SQLite Integrity (`GlobalDb` & `ProjectDb`)
+- Both `migrations/global/` and `migrations/project/` apply cleanly on fresh databases (`0001_*` -> latest).
+- Opening/closing/switching projects checkpoints WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) cleanly without locked handles.
+- Failed multi-step mutations roll back atomically inside `BEGIN IMMEDIATE` transactions.
+- Online backup creates a readable, integrity-checked (`PRAGMA integrity_check`) copy inside `<ProjectDir>/backups/`.
+- Deleting a `media_asset` still referenced by a `timeline_item` returns structured `AppError::AssetInUse`.
+- Moving an external media file marks `is_missing = 1` on open/check without deleting timeline items, and relinking restores playback cleanly.
 
-### 2.3 FFmpeg / FFprobe Pipeline Tests
-- **No Large Committed Video Blobs:** Tests generate tiny synthetic media (e.g., 1-second 320x240 `color` + `sine` audio via `ffmpeg -f lavfi`) in a temporary directory during test execution when `ffmpeg` is available.
-- **RenderPlan Golden Tests:** Rust tests assert the deterministic `RenderPlan` / FFmpeg argument array produced for multi-track timelines (video + ranking overlay + audio BGM/SFX + crossfade) without needing to spawn FFmpeg on every unit test.
-- **Filename Edge-Case Tests:** Verify probing and exporting paths containing spaces, apostrophes, Unicode characters, and parentheses.
+### 2.3 Preview / Export Consistency & SVG Parity
+- **No Unverified Parity Claims:** Automated tests must compare representative ranking badges and text overlays rendered in preview against rasterized transparent export frames (testing alignment, bounding boxes, opacity, font metrics, and alpha edges) and report measurable discrepancies before Milestone 6 sign-off.
+- **Shared Model Serialization:** Round-trip Zod (TS) ↔ `serde` (Rust) contract tests ensure composition DTOs and `properties_json` never diverge.
+
+### 2.4 Local FFmpeg / FFprobe Pipeline Tests
+- **No Large Committed Video Blobs:** Tests generate tiny synthetic media (e.g., 1-second 320x240 `color` + `sine` audio via `ffmpeg -f lavfi`) in a temporary directory when local `ffmpeg` is available.
+- **RenderPlan Golden Tests:** Rust tests assert the deterministic `RenderPlan` and argument vector produced for multi-track timelines without needing to spawn `ffmpeg` on every unit test.
+- **Binary Resolver & Edge-Case Tests:** Verify clear `AppError` reporting if local `ffmpeg`/`ffprobe` is unavailable, and test probing/exporting paths with spaces, apostrophes, Unicode characters, and parentheses.
 
 ---
 
@@ -43,4 +51,4 @@ A task is **not complete** until all applicable checks pass after the final edit
 2. `pnpm test` passes with 0 skipped/failing assertions in modified modules.
 3. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` pass with 0 warnings.
 4. `cargo test` passes with 0 failures.
-5. For UI/UX or export changes, launch `pnpm tauri dev` and verify the visual behavior and exported `.mp4` output directly.
+5. For UI/UX, SVG overlay, or export changes, launch `pnpm tauri dev` and visually verify the preview and exported `.mp4` output directly.

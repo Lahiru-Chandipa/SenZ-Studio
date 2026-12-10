@@ -1,7 +1,7 @@
 # Product Requirements Document — SenZ Studio
 
-**Status:** Draft v0.1 (Foundation)  
-**Platform:** macOS Desktop (`arm64` primary, `x86_64` secondary)  
+**Status:** Draft v0.2 (Architecture Baseline Updated)  
+**Platform:** macOS Desktop (**Provisional target:** macOS 13+ pending compatibility verification; `arm64` primary, `x86_64` secondary)  
 **Product Category:** Local-First Ranking & Modular Desktop Video Editor  
 
 ---
@@ -18,9 +18,9 @@ Traditional NLEs (Premiere, DaVinci Resolve, Final Cut) require tedious manual d
 
 1. **Local-First & Offline-Capable:** Every core workflow—creating projects, importing media, editing, previewing, and exporting—must work with zero internet connectivity.
 2. **Zero SaaS / Zero Mandatory Cloud:** No user accounts, login walls, telemetry requirements, cloud transcoding, PostgreSQL servers, or Docker containers.
-3. **Filesystem-First Media:** Large media files (video, images, audio) remain in the user's filesystem and are referenced by path and content fingerprint—never stored as BLOBs inside SQLite.
-4. **Native Desktop Performance:** Responsive 60fps UI interactions in React backed by Rust + FFmpeg/FFprobe sidecars.
-5. **Modular Extensibility:** Timeline tracks, clip types, overlay presets, transitions, and export profiles must be modeled as extensible abstractions, not hardcoded ranking-only special cases.
+3. **Filesystem-First Hybrid Storage:** Global app state (`app.db`) tracks the project registry and preferences, while each project lives in a structured directory with its own `project.db`. Large source media files remain in their original user folders referenced by validated paths—never copied unnecessarily or stored as BLOBs in SQLite.
+4. **Native Desktop Performance:** Responsive 60fps UI interactions in React backed by Rust (`rusqlite` bundled off the UI thread) and local FFmpeg/FFprobe execution.
+5. **Modular Extensibility:** Timeline tracks, clip types, SVG overlay presets, transitions, and export profiles must be modeled as extensible abstractions shared across preview and export.
 
 ---
 
@@ -36,7 +36,7 @@ Traditional NLEs (Premiere, DaVinci Resolve, Final Cut) require tedious manual d
 The first complete, shippable product workflow consists of nine sequential user capabilities:
 
 ### 4.1 Create a Project
-- Create a named project from the Project Hub.
+- Create a named project from the Project Hub (allocating a structured project directory with its own `project.db` and registering it in `app.db`).
 - Configure canvas preset:
   - Vertical (`1080x1920`, 9:16 — default for ranking Shorts/Reels)
   - Horizontal (`1920x1080`, 16:9)
@@ -50,9 +50,9 @@ The first complete, shippable product workflow consists of nine sequential user 
   - **Video:** `.mp4`, `.mov`, `.mkv`, `.webm` (H.264, H.265/HEVC, VP9, ProRes)
   - **Image:** `.png`, `.jpg`, `.jpeg`, `.webp`
   - **Audio:** `.mp3`, `.wav`, `.aac`, `.m4a`, `.flac`
-- Automatically probe metadata via `ffprobe` (duration, resolution, FPS, audio channels, sample rate, codec).
+- Automatically probe metadata via local `ffprobe` (duration, resolution, FPS, audio channels, sample rate, codec) without duplicating large files.
 - Generate lightweight local thumbnails and audio waveform peak caches asynchronously without blocking UI interaction.
-- Detect and surface missing/moved source files gracefully with a relink action.
+- Detect and surface missing/moved external source files gracefully with a relink action.
 
 ### 4.3 Arrange Clips on a Timeline
 - Multi-track timeline supporting at least:
@@ -69,15 +69,15 @@ The first complete, shippable product workflow consists of nine sequential user 
 - Basic clip transforms in Inspector: fit/fill/crop mode, scale, X/Y position, opacity, and mute toggle for video audio.
 
 ### 4.5 Add Ranking Numbers and Text
-- Add ranking items/overlays bound to timeline ranges or clips.
+- Add ranking items/overlays bound to timeline ranges or clips using a shared SVG-capable overlay definition model.
 - Core ranking capabilities:
   - Rank label/number (`#1`, `#2`, ... or custom badge text) with auto-increment / countdown helpers.
   - Item title / subtitle text overlay.
-  - Customizable position, font family (system/bundled), font size, color, background pill/card, border radius, and drop shadow.
+  - Customizable position, font family, font size, color, background pill/card, border radius, and drop shadow.
   - Built-in ranking badge presets (e.g., Top-Left Pill, Center Impact Card, Bottom-Third Bar, Ranking List Ladder).
 
 ### 4.6 Apply Animations and Transitions
-- **Clip & Overlay Animations (Presets):** Entrance and exit animations (Fade, Slide Up/Down/Left/Right, Pop/Scale, Bounce) with configurable duration and easing.
+- **Clip & Overlay Animations (Presets):** Entrance and exit animations (Fade, Slide Up/Down/Left/Right, Pop/Scale, Bounce) with configurable duration and easing, driven by the shared composition model.
 - **Between-Clip Transitions:** Crossfade (dissolve), Slide, Wipe, and Dip-to-Black applied at clip boundaries with adjustable transition duration.
 
 ### 4.7 Add Background Music and Sound Effects
@@ -86,7 +86,7 @@ The first complete, shippable product workflow consists of nine sequential user 
 - Visual waveform rendering on audio clips to assist beat/cue alignment.
 
 ### 4.8 Preview the Composition
-- Real-time / near-real-time preview canvas showing active video/image layers, ranking badges, text, transitions, and mixed audio synchronized to the timeline playhead.
+- Real-time / near-real-time preview canvas showing active video/image layers, SVG ranking badges, text, transitions, and mixed audio synchronized to the timeline playhead.
 - Transport controls: Play/Pause (`Space`), Step Frame (`Left`/`Right`), Jump to Start/End, and Loop toggle.
 - Automatic background proxy generation (optional/configurable) for high-bitrate 4K/HEVC source clips so scrubbing remains smooth.
 
@@ -95,7 +95,7 @@ The first complete, shippable product workflow consists of nine sequential user 
   - High (`1080p` / source canvas, high bitrate)
   - Balanced (`1080p`, web-optimized MP4)
   - Fast Draft (`720p`, quick preview render)
-- Output format: `.mp4` (H.264 video + AAC audio) saved to a user-selected local directory.
+- Output format: `.mp4` saved to a user-selected local directory via the local FFmpeg render pipeline (using rasterized transparent overlay frames generated from the same composition model).
 - Live progress indicator (percentage, current frame/time, ETA, cancel button) driven by FFmpeg progress output.
 - Post-export actions: "Reveal in Finder" and "Open Video".
 
@@ -106,10 +106,11 @@ The first complete, shippable product workflow consists of nine sequential user 
 | Area | Requirement |
 | :--- | :--- |
 | **Time Precision** | All timeline coordinates use integer **microseconds (`i64`)** internally to eliminate floating-point drift across frame rates. |
-| **Responsiveness** | UI thread must remain under 16ms frame budget during scrubbing and dragging; media probing, waveform/thumbnail generation, and exports run off the UI thread in Rust/background tasks. |
-| **Crash Safety** | Project edits persist safely to SQLite (WAL mode) with atomic transactions; active export failure never corrupts project state. |
+| **Preview / Export Consistency** | Preview and export must read from a single shared composition and overlay definition model; visual parity between preview and rasterized export frames must be empirically tested before v1 release. |
+| **Responsiveness** | UI thread must remain under 16ms frame budget during scrubbing and dragging; SQLite (`rusqlite` bundled), media probing, cache generation, and exports run off the UI thread. |
+| **Crash Safety & Backups** | Hybrid `app.db` + per-project `project.db` (WAL mode) use atomic `BEGIN IMMEDIATE` transactions; projects support local snapshot backups in `<ProjectDir>/backups/`. |
 | **Startup Speed** | Cold launch to Project Hub in `< 1.5s`. |
-| **Disk Hygiene** | Caches (thumbnails, waveforms, proxies) are bounded and scoped per project so deleting a project cleans up its derived cache. |
+| **Disk Hygiene** | Regenerable caches (thumbnails, waveforms, proxies) live in `~/Library/Caches/com.senzstudio.app/projects/<project_id>/` and are cleaned up on project deletion without touching external source media. |
 | **Accessibility & Ergonomics** | Keyboard shortcuts for primary editing actions (`Space`, `Cmd+Z`, `Cmd+Shift+Z`, `S` or `Cmd+B` split, `Delete`, `Cmd+E` export). |
 
 ---
@@ -119,7 +120,8 @@ The first complete, shippable product workflow consists of nine sequential user 
 - Cloud sync, team collaboration, or web-hosted rendering.
 - AI auto-captioning / cloud speech-to-text / remote generative AI APIs.
 - Multi-cam editing, 3D camera space, node-based color grading, or VST audio plugin hosting.
-- Windows and Linux installers (architecture keeps Tauri/Rust portable, but QA and packaging target macOS first).
+- Bundling/distributing FFmpeg binaries inside releases (deferred until the pre-packaging licensing review).
+- Windows and Linux installers (architecture keeps Tauri/Rust portable, but QA targets macOS first).
 
 ---
 
@@ -127,7 +129,7 @@ The first complete, shippable product workflow consists of nine sequential user 
 
 The v1 data model and engine must accommodate later additions without schema or architecture rewrites:
 - Custom keyframe animation curves (beyond preset entrance/exit animations).
-- Reusable project & ranking templates (`.senztemplate`).
+- Reusable project & ranking templates and portable project archive ("Collect External Media") export.
 - Speed ramping / retiming (`playback_rate`).
-- Hardware-accelerated macOS VideoToolbox encoding (`h264_videotoolbox`) and ProRes export.
-- Plugin/preset system for custom overlays, LUTs, and transitions.
+- Hardware-accelerated macOS VideoToolbox encoding (`h264_videotoolbox`) and ProRes export (pending licensing & target review).
+- Plugin/preset system for custom SVG overlays, LUTs, and transitions.

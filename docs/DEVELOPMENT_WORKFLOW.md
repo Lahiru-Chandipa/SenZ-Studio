@@ -11,28 +11,30 @@ Every non-trivial feature, bug fix, or architectural change follows a discipline
 
 ### Phase 1: Inspect
 1. Read the relevant domain docs in `docs/` (`SYSTEM_ARCHITECTURE.md`, `DATABASE_DESIGN.md`, `CODING_STANDARDS.md`, `DESIGN_SYSTEM.md`) before touching code.
-2. Search and inspect existing TypeScript schemas, Zustand stores, Rust commands, and SQLite migrations to understand current contracts.
-3. Verify whether a change crosses the IPC boundary (TypeScript <-> Rust) or modifies persisted SQLite schemas.
+2. Search and inspect existing TypeScript schemas, Zustand stores, Rust commands, and SQLite migrations (`migrations/global/` and `migrations/project/`) to understand current contracts.
+3. Verify whether a change crosses the IPC boundary (TypeScript <-> Rust), modifies persisted SQLite schemas, or affects the shared composition/SVG overlay model.
 
 ### Phase 2: Plan
 1. Define the exact scope: which files, schemas, migrations, and tests are impacted.
-2. If the change alters IPC payloads or `properties_json`, design the Zod schema and Rust `serde` structs together before coding.
-3. If the change modifies SQLite structure, plan a forward-only numbered migration (`src-tauri/migrations/000X_*.sql`)—never edit already-shipped migration files.
+2. If the change alters IPC payloads, `properties_json`, or composition definitions, design the Zod schema and Rust `serde` structs together before coding.
+3. If the change modifies SQLite structure, plan a forward-only numbered migration in the appropriate directory (`src-tauri/migrations/global/000X_*.sql` or `src-tauri/migrations/project/000X_*.sql`)—never edit already-shipped migration files.
 4. For multi-file or architectural work, write a brief checklist/plan before editing.
 
 ### Phase 3: Implement
 1. Keep changes modular and strictly scoped to the current milestone/task.
 2. Maintain strict parity between:
    - `src/lib/schemas/` (Zod) and `src-tauri/src/domain/` (`serde`)
+   - Shared composition/SVG overlay definitions across preview (`src/lib/composition/`) and export (`src-tauri/src/render/`)
    - UI tokens (`src/styles/tokens.css`) and `docs/DESIGN_SYSTEM.md`
-3. Run incremental typechecks and compiler checks while working (`pnpm tsc --noEmit`, `cargo check`).
+3. Keep all `rusqlite` work off the UI/async reactor thread via `spawn_blocking` or dedicated DB worker threads, and invoke local `ffmpeg`/`ffprobe` solely via `Command::args([...])`.
+4. Run incremental typechecks and compiler checks while working (`pnpm tsc --noEmit`, `cargo check`).
 
 ### Phase 4: Test & Verify
 1. Write or update unit/integration tests alongside the implementation (see `docs/TESTING_STRATEGY.md`).
 2. Run the full verification suite before concluding:
    - Frontend: typecheck + lint + Vitest unit/component tests
    - Backend: `cargo fmt --check` + `cargo clippy --all-targets -- -D warnings` + `cargo test`
-   - End-to-end / smoke verification in Tauri dev build when UI, IPC, or FFmpeg behavior changes.
+   - Visual/export verification in Tauri dev build (`pnpm tauri dev`) when UI, SVG overlays, IPC, or FFmpeg behavior changes.
 
 ### Phase 5: Document
 1. Update `docs/` whenever an architectural boundary, database table, IPC contract, design token, or milestone status changes.
@@ -43,7 +45,7 @@ Every non-trivial feature, bug fix, or architectural change follows a discipline
 
 ## 2. Planned Repository Commands (Once Initialized)
 
-> **Note:** Scripts below define the planned commands once Milestone 1 scaffolds `package.json` and `src-tauri/`.
+> **Note:** Scripts below define the planned commands once Milestone 1 scaffolds `package.json` and `src-tauri/`. Local `ffmpeg` and `ffprobe` must be installed on the developer machine for Milestones 2–6.
 
 | Task | Planned Command |
 | :--- | :--- |
@@ -55,12 +57,12 @@ Every non-trivial feature, bug fix, or architectural change follows a discipline
 | Rust format check | `cargo fmt --manifest-path src-tauri/Cargo.toml --check` |
 | Rust lint | `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` |
 | Rust tests | `cargo test --manifest-path src-tauri/Cargo.toml` |
-| Production macOS bundle | `pnpm tauri build` |
+| Development macOS bundle | `pnpm tauri build` |
 
 ---
 
 ## 3. Branching & PR Hygiene
 
 - `main`: Always buildable, passes `typecheck`, `vitest`, `clippy`, and `cargo test`.
-- Feature branches: `feat/<milestone-or-topic>` (e.g., `feat/m2-media-import`, `fix/timeline-snap-edge`).
+- Feature branches: `feat/<milestone-or-topic>` (e.g., `feat/m1-hybrid-project-hub`, `fix/timeline-snap-edge`).
 - Avoid committing temporary renders, large sample videos, `.db` files, or generated cache artifacts (enforce via `.gitignore`).
