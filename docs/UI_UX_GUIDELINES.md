@@ -6,28 +6,44 @@
 
 ## 1. Workspace Architecture
 
-### 1.1 Two Primary Views
-1. **Project Hub (Launch View):**
-   - Clean grid/list of recent local projects showing thumbnail preview, aspect ratio badge (`9:16`, `16:9`, `1:1`), duration, and last modified timestamp.
-   - Prominent **New Project** action with aspect-ratio & FPS preset cards.
-2. **Editor Workspace (4-Zone NLE Layout):**
-   ```text
-   +-----------------------------------------------------------------------+
-   | Top Bar: Back to Hub | Project Name | Aspect Badge | Undo/Redo | Export|
-   +-------------------+-------------------------------+-------------------+
-   |                   |                               |                   |
-   |  Left Dock:       |  Center Top:                  |  Right Dock:      |
-   |  Media Bin &      |  Preview Canvas &             |  Context-         |
-   |  Ranking Tools    |  Transport Controls           |  Sensitive        |
-   |  (Tabbed)         |                               |  Inspector        |
-   |                   |                               |                   |
-   +-------------------+-------------------------------+-------------------+
-   | Bottom Pane (Full Width):                                             |
-   | Timeline Toolbar (Split, Snap, Zoom, + Add Rank)                      |
-   | Multi-Track Timeline (Tracks: Overlay/Rank | Video | Audio/BGM/SFX)   |
-   +-----------------------------------------------------------------------+
-   ```
-   - All four panes use resizable split handles (`min-width`/`min-height` guards) so creators working on `9:16` vertical videos can allocate generous height to the preview canvas while keeping the timeline wide.
+### 1.1 Implemented Desktop Application Shell (Milestone 1, Step 2)
+SenZ Studio uses a collapsible persistent left navigation sidebar (`216px` expanded / `64px` collapsed) paired with a main content viewport, driven by a single data-driven navigation registry (`src/app/navigation.ts`) so tool order, labels, and categories can be rearranged without rewriting UI components:
+
+- **Sidebar Navigation Sections (Data-Driven):**
+  - **Primary:** `Home`, `Library`
+  - **All Tools:** `Video Ranking` *(highlighted as the first available creative workspace)*, `Auto Clipping`, `Full Video Editor`, `AI Video Generator`, `Image Tools`, `Voiceover Tools`, `Split Screen`
+  - **Others:** `Settings`, `Help`
+- **Home Dashboard (`home`):**
+  - Clean `Creative Tools` heading over a subtle dark orbital radial backdrop.
+  - Rounded pill category filter bar (`All`, `Video`, `Images`, `Other`) with royal-blue active selection pill.
+  - Three-column unboxed card grid featuring wide `16:8.6` rounded offline CSS/SVG artwork previews, uppercase two-tone titles (`VIDEO RANKING`, `AUTO CLIPPING`, etc.), and concise descriptions underneath.
+- **Dedicated Coming Soon View:**
+  - Clicking any unfinished sidebar item or tool card navigates inside the shell to a dedicated Coming Soon screen showing the tool's name, `"Under Development"` / `"Coming Soon"` status, planned local-first scope, and a **Back to Home** action—preserving sidebar navigation without dead buttons or error screens.
+- **Video Ranking Continuous Editor Workspace (`video-ranking`, layout shell):**
+  ```text
+  +---------------+-----------------------------------------------+--------------------+
+  | Left Sidebar  | Header: Video Ranking      [Recently Created] | ?     Preview      |
+  | (216px / 64px)+-----------------------------------------------+--------------------+
+  |               | Continuous Scrollable Editor Column:          | Tall 9:16 Rounded  |
+  | Home          | - Video Ranking Title + Toolbar + Title Stroke| Preview Stage      |
+  | Library       | - General Setting (Height, Bg, Caption toggle)| (Empty State +     |
+  |               | - Playback Order (Custom Order, Manual/Shuffle|  9:16 Spec +       |
+  | All Tools     |   Sync All, Status Bar, Ordered Clip Rows)    |  Embedded Bottom   |
+  | > Video Rank  | - Collapsible Video Rank N Cards:             |  Transport Bar &   |
+  | ...           |   Dual Import (Video Link URL + Source Badge  |  Scrubber Track)   |
+  |               |   + Progress/Cancel/Policy Notice | OR |      |                    |
+  | Others        |   Upload Local Video/Image), Clip Monitor,    |                    |
+  | Settings      |   Start/End + Volume, Tick Trimming Timeline, |                    |
+  | Help          |   SFX Chip, 6 Underline Tabs (Video Title,    |                    |
+  |               |   Number Appearance, Size & Position,         |                    |
+  |               |   Voiceover, Animation & Transition, SFX)     |                    |
+  |               | - Full-width Dashed [+ Add More Video]        |                    |
+  |               | - [Save as Draft]     [Generate Video Ranking]|                    |
+  +---------------+-----------------------------------------------+--------------------+
+  ```
+
+### 1.2 Planned Full Timeline Editor Expansion (Future Milestones)
+As SenZ Studio expands into **Full Video Editor** and deeper multi-track timeline workflows, the workspace extends naturally into a resizable 4-zone NLE layout (Left Media Bin & Ranking Tools | Center Preview Canvas | Right Context-Sensitive Inspector | Bottom Full-Width Multi-Track Timeline).
 
 ---
 

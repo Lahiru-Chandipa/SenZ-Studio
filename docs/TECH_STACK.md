@@ -33,14 +33,16 @@ To preserve SenZ Studio's local-first, zero-infrastructure guarantee, the follow
 - **No Containerization Requirement:** No Docker or Podman required to run, develop, or test the app.
 - **No Electron / Heavy Chromium Bundling:** Rely on macOS WKWebView via Tauri 2.
 - **No Media BLOBs in SQLite:** SQLite never stores raw video/audio/image bytes.
+- **No Circumvention Extractors (`yt-dlp`):** Never bundle or shell out to `yt-dlp` or third-party scraping tools to bypass DRM, paywalls, login walls, or platform restrictions.
 
 ---
 
 ## 3. Key Supporting Libraries (Installed vs. Planned)
 
-### Currently Installed (Milestone 1, Step 1)
+### Currently Installed (Milestone 1, Steps 1–2)
 #### Frontend (`package.json` via `pnpm 12.3.4`)
 - `react` (`19.3.1`), `react-dom` (`19.3.1`)
+- `lucide-react` (`1.89.0`) — Uniform 1.5px–1.7px stroke iconography across sidebar, dashboard, and workspace UI
 - `@tauri-apps/api` (`2.13.0`), `@tauri-apps/cli` (`2.13.0`)
 - `vite` (`8.4.2`), `@vitejs/plugin-react` (`6.3.1`)
 - `typescript` (`7.0.2`), `@types/react` (`19.3.3`), `@types/react-dom` (`19.3.0`)
@@ -53,9 +55,8 @@ To preserve SenZ Studio's local-first, zero-infrastructure guarantee, the follow
 
 ### Planned Libraries (Not Yet Added)
 #### Frontend (`pnpm`)
-- `zustand`, `zod` (Milestone 1 Step 2+)
-- `@tauri-apps/plugin-dialog`, `@tauri-apps/plugin-fs` (Milestone 1 Step 2+ / Milestone 2)
-- `lucide-react` — Uniform 1.5px stroke iconography for dense dark NLE toolbars
+- `zustand`, `zod` (Milestone 1 Step 3+)
+- `@tauri-apps/plugin-dialog`, `@tauri-apps/plugin-fs` (Milestone 1 Step 3+ / Milestone 2)
 - `vitest`, `@testing-library/react`, `jsdom` — Unit and UI component tests
 
 #### Backend (`Cargo.toml`)
@@ -65,6 +66,7 @@ To preserve SenZ Studio's local-first, zero-infrastructure guarantee, the follow
 - `tokio` — Async coordination and `spawn_blocking` offloading for SQLite, FFprobe, and FFmpeg
 - `uuid` — Stable UUID identifiers for projects, tracks, items, and media assets
 - `sha2` — Fast partial content hashing for media asset fingerprinting and relinking
+- *Proposed for Milestone 2 URL Download Manager (not yet installed; pending approval):* `reqwest` (streaming TLS HTTPS client with custom redirect & DNS resolver policy), `url` (strict URL parsing), `tokio-util` (`CancellationToken` for cancellable URL imports).
 - *Overlay Rasterization Candidate (to evaluate in Milestone 5):* Pure-Rust SVG rasterizer (`resvg` / `usvg`) vs. alternative rasterization strategy—not locked until empirical parity & throughput testing.
 
 ---

@@ -8,11 +8,11 @@ Its primary v1 mission is a fast, complete workflow for creating **ranking-style
 
 ## 1. Non-Negotiable Constraints
 
-1. **Offline & Local-First:** No SaaS, no mandatory cloud services, no external DB servers (PostgreSQL/Docker). Target platform is macOS (**macOS 13+** provisional pending compatibility verification).
+1. **Offline Core & Local-First:** Core editing, local-file import, previewing, and exporting run completely offline with zero SaaS, no mandatory cloud backend, and no PostgreSQL/Docker. Optional user-initiated **Import from URL** uses a modular, provider-based Rust pipeline (`DirectMediaUrlAdapter` + future authorized adapters only—never circumventing DRM/auth/paywalls, never scraping browser cookies, and never adding `yt-dlp`). Target platform is macOS (**macOS 13+** provisional pending compatibility verification).
 2. **Hybrid Storage & External Media:**
    - Global app registry and settings live in `~/Library/Application Support/com.senzstudio.app/app.db`.
-   - Each project lives in a structured `<ProjectDir>` with its own `project.db`, `project.json`, `assets/`, and `backups/`.
-   - Large source media files stay in user folders and are referenced by validated path + content hash—never stored as BLOBs in SQLite and never duplicated unnecessarily.
+   - Each project lives in a structured `<ProjectDir>` with its own `project.db`, `project.json`, `assets/` (including `assets/imported/` for safely downloaded URL media), and `backups/`.
+   - Large user-owned external source media files stay in user folders and are referenced by validated path + content hash—never stored as BLOBs in SQLite and never duplicated unnecessarily.
    - Regenerable thumbnails, waveforms, and proxies live in `~/Library/Caches/com.senzstudio.app/projects/<project_id>/`.
 3. **Integer Microsecond Timebase:** All timeline times (`start_us`, `duration_us`, `source_in_us`, `source_out_us`, transition durations) use integer microseconds (`i64` in Rust, `number` in TS) paired with rational FPS (`fps_num`, `fps_den`). Never use floating-point seconds in editing logic or persistence.
 4. **Non-Blocking `rusqlite` (`bundled`) Discipline:** Run all SQLite operations off the UI/async reactor thread (`tokio::task::spawn_blocking` or dedicated DB worker), use `BEGIN IMMEDIATE` for writes, enable `PRAGMA foreign_keys = ON` + `WAL`, run `wal_checkpoint(TRUNCATE)` on project close, and map errors to `AppError`.
@@ -62,5 +62,5 @@ Follow the 5-phase engineering loop defined in `docs/DEVELOPMENT_WORKFLOW.md`:
 
 ## 4. Current Project State
 
-- **Active Milestone:** Milestone 1, Step 1 (Application Scaffolding) complete; Milestone 1, Step 2+ (Hybrid SQLite & Project Hub) pending.
-- **Codebase Status:** Initial Tauri 2 + React + Vite + TypeScript (`strict`) + Tailwind CSS v4 shell is scaffolded (`package.json`, `src/app/`, `src/styles/tokens.css`, `src-tauri/`). Linter (`pnpm lint`), test runner (`pnpm test`), `rusqlite`, Zod/Zustand, and FFmpeg modules have **not** been added yet.
+- **Active Milestone:** Milestone 1, Step 2 (Main Application Shell & Navigation) complete; Milestone 1, Step 3+ (Hybrid SQLite & Project Persistence) pending.
+- **Codebase Status:** Tauri 2 + React + Vite + TypeScript (`strict`) + Tailwind CSS v4 + `lucide-react` desktop shell is implemented with persistent left sidebar, Home creative-tools dashboard, Coming Soon pages, and Video Ranking workspace layout (`src/app/`, `src/components/ui/`, `src/features/`, `src/styles/tokens.css`, `src-tauri/`). Linter (`pnpm lint`), test runner (`pnpm test`), `rusqlite`, Zod/Zustand, and FFmpeg modules have **not** been added yet.

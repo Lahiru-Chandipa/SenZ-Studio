@@ -12,12 +12,15 @@ All UI surfaces use layered cool-neutral dark grays so user video frames remain 
 ### 1.1 Surface Hierarchy
 | Token | Hex | Usage |
 | :--- | :--- | :--- |
-| `--bg-canvas-matte` | `#090A0D` | Preview viewport background & letterbox surround |
-| `--bg-app` | `#111317` | Main window shell, timeline track well |
-| `--bg-panel` | `#171A20` | Media Bin, Inspector, Timeline header panels |
-| `--bg-elevated` | `#1F232B` | Cards, clip bodies, dropdowns, modals |
-| `--bg-hover` | `#272C36` | Hover state for interactive list rows & buttons |
-| `--bg-active` | `#303642` | Pressed / selected subtle surface |
+| `--bg-canvas-matte` | `#090A0D` | Deep video matte / letterbox surround |
+| `--bg-app` | `#080B14` | Main application midnight canvas |
+| `--bg-sidebar` | `#0D111D` | Persistent left navigation sidebar & right preview rail |
+| `--bg-panel` | `#131826` | Editor section cards (`Video Ranking Title`, `General Setting`, clip cards) & artwork frames |
+| `--bg-elevated` | `#192033` | Elevated chips, sliders track background, icon badges |
+| `--bg-input` | `#0B0E18` | Recessed inputs, toolbar pill groups, timeline & slider wells |
+| `--bg-preview-frame` | `#2C2D31` | Tall rounded `9:16` Preview stage frame |
+| `--bg-hover` | `#1D253A` | Hover state for interactive nav rows & controls |
+| `--bg-active` | `#202A42` | Active sidebar navigation bar |
 
 ### 1.2 Borders & Dividers
 | Token | Value | Usage |
@@ -36,15 +39,20 @@ All UI surfaces use layered cool-neutral dark grays so user video frames remain 
 ### 1.4 Accents & Track Semantics
 | Token | Hex | Usage |
 | :--- | :--- | :--- |
-| `--accent-primary` | `#3B82F6` | Primary CTAs (Export, Create Project), active selection border |
-| `--accent-primary-hover` | `#2563EB` | Hover state for primary actions |
-| `--playhead-color` | `#EF4444` | Playhead needle & scrubber head (unmistakable across all tracks) |
-| `--track-video` | `#2563EB` / `#1D4ED8` | Video & Image clips on Video tracks |
-| `--track-ranking` | `#F59E0B` / `#D97706` | Ranking badges & text overlay items on Overlay tracks |
-| `--track-audio` | `#10B981` / `#059669` | Audio clips, BGM, and SFX waveforms on Audio tracks |
-| `--status-success` | `#22C55E` | Export complete, media ready |
-| `--status-warning` | `#F59E0B` | Proxy generating, frame drop/unlinked warning |
-| `--status-danger` | `#EF4444` | Missing media file, delete confirmation, export error |
+| `--accent-primary` | `#3B5BFF` | Primary CTAs (`Save as Draft`, `Generate Video Ranking`), active category pill, toggles, active tabs |
+| `--accent-primary-hover` | `#4D6BFF` | Hover state for primary actions |
+| `--accent-primary-bright` | `#5B82FF` | Two-tone tool card accent headings, sliders, dashed `+ Add More Video` label |
+| `--accent-primary-subtle` / `-border` | `rgba(59,91,255,0.16)` / `0.42` | Active badges, subtle highlights, artwork connectors |
+| `--accent-gradient` | `linear-gradient(90deg, #3355FF, #5273FF)` | Brand mark & primary export action (`Generate Video Ranking`) |
+| `--playhead-color` / `--trim-end-color` | `#EF4444` | Playhead needle & clip right-end trim marker |
+| `--trim-start-color` | `#FACC15` | Clip left-start (`IN`) trim marker on clip timeline |
+| `--track-video` | `#3B5BFF` | Video & Image clips on Video tracks |
+| `--track-ranking` | `#F59E0B` (`-subtle` / `-border` at `0.15` / `0.36`) | Ranking numbers & overlay items |
+| `--track-audio` | `#10B981` (`-subtle` at `0.12`) | Audio clips, BGM, and SFX waveforms |
+| `--tool-violet` / `--tool-cyan` / `--tool-rose` | `#8B5CF6` / `#06B6D4` / `#F43F5E` | Local SVG/CSS creative-tool card artwork accents (`-subtle` at `0.20–0.22`) |
+| `--status-success` | `#22C55E` (`-subtle` / `-border` at `0.12` / `0.32`) | Playback order confirmation bar, start-at indicator, export complete |
+| `--status-warning` | `#F59E0B` | Proxy generating, unlinked warning |
+| `--status-danger` | `#EF4444` | End-at indicator, missing media file, delete confirmation |
 
 ---
 

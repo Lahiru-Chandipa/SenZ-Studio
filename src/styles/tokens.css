@@ -1,34 +1,66 @@
 @import "tailwindcss";
 
 :root {
-  /* Surface Hierarchy (docs/DESIGN_SYSTEM.md) */
+  /* Surface Hierarchy — Deep Midnight Creative Editor (docs/DESIGN_SYSTEM.md) */
   --bg-canvas-matte: #090a0d;
-  --bg-app: #111317;
-  --bg-panel: #171a20;
-  --bg-elevated: #1f232b;
-  --bg-hover: #272c36;
-  --bg-active: #303642;
+  --bg-app: #080b14;
+  --bg-sidebar: #0d111d;
+  --bg-panel: #131826;
+  --bg-elevated: #192033;
+  --bg-input: #0b0e18;
+  --bg-preview-frame: #2c2d31;
+  --bg-hover: #1d253a;
+  --bg-active: #202a42;
 
   /* Borders & Dividers */
-  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-subtle: rgba(255, 255, 255, 0.075);
   --border-strong: rgba(255, 255, 255, 0.14);
-  --border-focus: #3b82f6;
+  --border-dashed: rgba(139, 164, 255, 0.28);
+  --border-focus: #4466ff;
 
   /* Text Hierarchy */
-  --text-primary: #f3f4f6;
-  --text-secondary: #9ca3af;
-  --text-muted: #6b7280;
+  --text-primary: #f3f5fa;
+  --text-secondary: #98a2b8;
+  --text-muted: #667085;
 
-  /* Accents & Track Semantics */
-  --accent-primary: #3b82f6;
-  --accent-primary-hover: #2563eb;
+  /* Primary Royal-Blue Creative Accent */
+  --accent-primary: #3b5bff;
+  --accent-primary-hover: #4d6bff;
+  --accent-primary-bright: #5b82ff;
+  --accent-primary-subtle: rgba(59, 91, 255, 0.16);
+  --accent-primary-border: rgba(77, 107, 255, 0.42);
+  --accent-gradient: linear-gradient(90deg, #3355ff 0%, #5273ff 100%);
+
+  /* Timeline & Semantic Colors */
   --playhead-color: #ef4444;
-  --track-video: #2563eb;
+  --trim-start-color: #facc15;
+  --trim-end-color: #ef4444;
+  --track-video: #3b5bff;
   --track-ranking: #f59e0b;
+  --track-ranking-subtle: rgba(245, 158, 11, 0.15);
+  --track-ranking-border: rgba(245, 158, 11, 0.36);
   --track-audio: #10b981;
+  --track-audio-subtle: rgba(16, 185, 129, 0.12);
+  --track-audio-border: rgba(16, 185, 129, 0.34);
+
+  /* Tool Artwork Accents */
+  --tool-violet: #8b5cf6;
+  --tool-violet-subtle: rgba(139, 92, 246, 0.22);
+  --tool-cyan: #06b6d4;
+  --tool-cyan-subtle: rgba(6, 182, 212, 0.2);
+  --tool-rose: #f43f5e;
+  --tool-rose-subtle: rgba(244, 63, 94, 0.2);
+
+  /* Status Semantics */
   --status-success: #22c55e;
+  --status-success-subtle: rgba(34, 197, 94, 0.12);
+  --status-success-border: rgba(34, 197, 94, 0.32);
   --status-warning: #f59e0b;
   --status-danger: #ef4444;
+
+  /* Typography */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
 }
 
 @layer base {
@@ -39,10 +71,48 @@
     margin: 0;
     background-color: var(--bg-app);
     color: var(--text-primary);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    font-family: var(--font-sans);
+    overflow: hidden;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle dark desktop scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+  border: 2px solid transparent;
+  background-clip: content-box;
 }

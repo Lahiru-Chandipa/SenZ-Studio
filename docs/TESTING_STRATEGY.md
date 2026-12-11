@@ -37,7 +37,12 @@
 - **No Unverified Parity Claims:** Automated tests must compare representative ranking badges and text overlays rendered in preview against rasterized transparent export frames (testing alignment, bounding boxes, opacity, font metrics, and alpha edges) and report measurable discrepancies before Milestone 6 sign-off.
 - **Shared Model Serialization:** Round-trip Zod (TS) ↔ `serde` (Rust) contract tests ensure composition DTOs and `properties_json` never diverge.
 
-### 2.4 Local FFmpeg / FFprobe Pipeline Tests
+### 2.4 Provider-Based URL Import & Security Invariants (Planned Milestone 2)
+- **Provider Capability Matrix Tests:** Verify `ProviderRegistry` recognizes direct HTTPS media URLs vs. restricted platforms (`youtube`, `tiktok`, `instagram`) vs. unknown URLs without performing network calls, returning explicit `unsupported` / `auth_required` results where downloading is not authorized.
+- **SSRF & Untrusted URL Defense Tests:** Assert blocking of `http://`, `file://`, `data:`, `javascript:`, loopback (`127.0.0.1`, `::1`, `localhost`), RFC1918 private IPs (`10.*`, `172.16-31.*`, `192.168.*`), link-local/metadata (`169.254.169.254`), and private redirect hops.
+- **Download Bounds & Signature Tests:** Using local mock HTTP test fixtures (never hitting live external internet URLs in unit tests), verify timeout handling, maximum file-size enforcement, MIME + magic-byte rejection of disguised non-media payloads (e.g., HTML served as `.mp4`), safe filename sanitization, cancellation cleanup (deleting `.part` files), and `import_jobs` state transitions in `project.db`.
+
+### 2.5 Local FFmpeg / FFprobe Pipeline Tests
 - **No Large Committed Video Blobs:** Tests generate tiny synthetic media (e.g., 1-second 320x240 `color` + `sine` audio via `ffmpeg -f lavfi`) in a temporary directory when local `ffmpeg` is available.
 - **RenderPlan Golden Tests:** Rust tests assert the deterministic `RenderPlan` and argument vector produced for multi-track timelines without needing to spawn `ffmpeg` on every unit test.
 - **Binary Resolver & Edge-Case Tests:** Verify clear `AppError` reporting if local `ffmpeg`/`ffprobe` is unavailable, and test probing/exporting paths with spaces, apostrophes, Unicode characters, and parentheses.

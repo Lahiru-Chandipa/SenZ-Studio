@@ -2,15 +2,15 @@
 
 **SenZ Studio** is a professional, local-first, offline-capable macOS desktop video editor purpose-built for creating **ranking-style videos**, designed on a modular NLE architecture that scales into a general-purpose desktop video editor.
 
-> **Project Status:** **Milestone 1, Step 1 — Application Scaffolding Complete.**  
-> The Tauri 2 + React + Vite + TypeScript + Tailwind CSS desktop shell is scaffolded and verified on macOS. Hybrid SQLite persistence, Project Hub, timeline editing, and FFmpeg pipelines are not yet implemented; see [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Project Status:** **Milestone 1, Step 2 — Main Application Shell & Navigation Complete.**  
+> The Tauri 2 + React + Vite + TypeScript + Tailwind CSS desktop application shell, persistent sidebar navigation, Home Creative Tools dashboard, Coming Soon routes, and Video Ranking workspace layout are implemented and verified on macOS. Hybrid SQLite persistence, media import, timeline editing, and FFmpeg rendering are not yet implemented; see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ---
 
 ## Core v1 Workflow
 
 1. **Create a Project** — Configure canvas preset (`9:16`, `16:9`, `1:1`) and frame rate (`30` / `60 fps`) inside a structured local project directory.
-2. **Import Local Media** — Drag-and-drop or browse local video, image, and audio files probed via local FFprobe (external files stay on disk, referenced by validated paths with missing-media relinking).
+2. **Import Media (URL + Local Files)** — Import via provider-based, rights-respecting **URL Import** (accessible direct HTTPS media URLs and future authorized adapters, never using `yt-dlp` or bypassing restrictions) or via **Local File Import** probed with local FFprobe (external files remain untouched on disk with missing-media relinking).
 3. **Arrange on Timeline** — Place visual clips, ranking overlays, and audio tracks on a multi-track timeline.
 4. **Trim & Organize** — Edge-trim, split at playhead, snap, reorder, and adjust clip transforms with full Undo/Redo.
 5. **Add Ranking Numbers & Text** — Fast auto-numbered rank badges (`#10` -> `#1` or `#1` -> `#10`), titles, and SVG-based customizable overlay styles shared between preview and export.
@@ -48,8 +48,10 @@ SenZ-Studio/
 ├── vite.config.ts              # Vite + React + Tailwind v4 configuration
 ├── src/                        # React + TypeScript frontend
 │   ├── main.tsx                # React 19 mount entry point
-│   ├── app/                    # App shell and temporary verification screen
-│   └── styles/tokens.css       # Design system CSS variables & Tailwind theme
+│   ├── app/                    # App, AppShell, collapsible Sidebar, data-driven navigation.ts
+│   ├── components/ui/          # Button, Badge, Card, PageHeader, ToggleSwitch, SliderBar
+│   ├── features/               # Home Creative Tools grid, Coming Soon view, Video Ranking editor
+│   └── styles/tokens.css       # Deep midnight creative-editor tokens & Tailwind v4 theme
 └── src-tauri/                  # Tauri 2 + Rust native backend
     ├── Cargo.toml              # Rust crate manifest
     ├── tauri.conf.json         # Tauri window, bundle & CSP configuration

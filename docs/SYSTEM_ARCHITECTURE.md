@@ -84,7 +84,7 @@ SenZ Studio separates **interactive editorial state and live preview** from **du
 
 ## 3. Repository & Planned Modular Directory Structure
 
-> **Status:** Root configuration (`package.json`, `tsconfig.json`, `vite.config.ts`, `index.html`), the initial React shell (`src/main.tsx`, `src/app/`, `src/styles/tokens.css`), and the Tauri 2 skeleton (`src-tauri/Cargo.toml`, `tauri.conf.json`, `capabilities/default.json`, `src/main.rs`, `src/lib.rs`) are scaffolded. Modules marked *(planned)* will be added in subsequent milestones.
+> **Status:** Root configuration (`package.json`, `tsconfig.json`, `vite.config.ts`, `index.html`), the desktop application shell & navigation (`src/main.tsx`, `src/app/`, `src/components/ui/`, `src/features/home/`, `src/features/coming-soon/`, `src/features/video-ranking/`, `src/styles/tokens.css`), and the Tauri 2 skeleton (`src-tauri/Cargo.toml`, `tauri.conf.json`, `capabilities/default.json`, `src/main.rs`, `src/lib.rs`) are implemented. Modules marked *(planned)* will be added in subsequent milestones.
 
 ```text
 SenZ-Studio/
@@ -98,10 +98,13 @@ SenZ-Studio/
 ├── vite.config.ts               # Vite + React + Tailwind v4 config
 ├── src/                         # React + TypeScript Frontend
 │   ├── main.tsx                 # React entry point
-│   ├── app/                     # AppShell & App root (currently temporary verification screen)
+│   ├── app/                     # App, AppShell, Sidebar, navigation registry & useAppNavigation
+│   ├── components/ui/           # Reusable Button, Badge, Card, PageHeader, SectionCard
+│   ├── features/
+│   │   ├── home/                # HomePage, ToolCard, original offline ToolArtwork
+│   │   ├── coming-soon/         # ComingSoonPage for planned tools and utility sections
+│   │   └── video-ranking/       # VideoRankingPage, ClipImportSection, mediaImportTypes, RankingClipCard, Preview
 │   ├── styles/tokens.css        # Design tokens & Tailwind CSS v4 theme
-│   ├── components/              # (planned) Shared low-level UI primitives
-│   ├── features/                # (planned) projects, media-bin, timeline, preview, ranking, inspector, export
 │   ├── stores/                  # (planned) Zustand stores + Undo/Redo command history
 │   └── lib/                     # (planned) ipc/, schemas/, time/, composition/
 └── src-tauri/                   # Rust Backend (Tauri 2)
@@ -114,7 +117,7 @@ SenZ-Studio/
         ├── error.rs             # (planned) Unified AppError serialized to IPC
         ├── domain/              # (planned) Core Rust structs, composition model, time math
         ├── db/                  # (planned) Non-blocking rusqlite managers (GlobalDb, ProjectDb)
-        ├── media/               # (planned) Local binary resolver, FFprobe wrapper, caches
+        ├── media/               # (planned) import/ (provider registry, adapters, download mgr), ffprobe, caches
         ├── render/              # (planned) RenderPlan compiler, SVG rasterizer, FFmpeg runner
         └── commands/            # (planned) Thin #[tauri::command] entrypoints per domain
 ```
@@ -129,7 +132,7 @@ SenZ-Studio/
 - **Structured Project Directory (`<ProjectDir>`):** Default location under managed projects root (e.g. `~/Movies/SenZ Studio Projects/<slug>-<short_id>/`, exact default/prompting UX pending user approval):
   - `project.db` (+ `-wal` / `-shm`) — Authoritative SQLite database for that project's editing state.
   - `project.json` — Lightweight metadata manifest (`schema_version`, `project_id`, `name`, `canvas`, `updated_at`) for fast diagnostics and recovery.
-  - `assets/` — Optional small project-owned assets (custom fonts, static overlay graphics); **never** copies large external video/audio files unless explicitly requested by a future "Collect Media" archive feature.
+  - `assets/` — Project-owned assets (`assets/imported/` for media safely acquired via URL import, plus small custom overlay graphics/fonts); **never** duplicates external local source video/audio files unless explicitly requested by a future "Collect Media" archive feature.
   - `backups/` — Timestamped SQLite hot-backup snapshots (`project-YYYYMMDD-HHMMSS.db`).
 - **Derived Cache Root:** `~/Library/Caches/com.senzstudio.app/projects/<project_id>/`
   - `thumbnails/`, `waveforms/`, `proxies/` — Regenerable media caches kept outside the project directory.
@@ -154,12 +157,31 @@ SenZ-Studio/
 
 ## 5. Key Subsystems & Data Flows
 
-### 5.1 Media Import Flow
-1. User drops files or selects them via Tauri dialog.
-2. Frontend invokes `media_import_files(paths)` against the currently open project.
-3. Rust validates paths, computes a fast file fingerprint (`file_size_bytes` + partial SHA-256), and runs the resolved local `ffprobe` binary (`-v quiet -print_format json -show_format -show_streams`).
-4. Rust persists the `media_assets` row in `project.db` (without copying the source file) and returns `MediaAssetDto` immediately.
-5. Background Rust worker tasks generate thumbnails, waveform peak data, and optional proxy clips into `~/Library/Caches/com.senzstudio.app/projects/<project_id>/`, emitting `media://asset-ready` events.
+### 5.1 Provider-Based Media Import Architecture (URL + Local Files)
+
+SenZ Studio supports two first-class import workflows coordinated by a modular Rust `media::import` subsystem (planned for Milestone 2):
+
+#### Core Components & Responsibilities
+- **`MediaImportService`:** Single entry point for both `import_local_files(paths)` and `import_from_url(url)`; creates tracked `ImportJob` records in `project.db` and returns structured `ImportResult` / `AppError`.
+- **`ProviderRegistry`:** Ordered registry of `MediaSourceAdapter` implementations; classifies a sanitized URL and selects an adapter without performing network I/O during pure recognition.
+- **`MediaSourceAdapter` (Trait):** Every adapter declares immutable `ProviderCapabilities`:
+  - `can_recognize_url`, `supports_metadata`, `supports_thumbnail`, `supports_authorized_media`, `supports_download`, `requires_authorization`, and explicit unsupported/authorization error reasons.
+  - **`DirectMediaUrlAdapter`:** Handles accessible direct HTTPS media-file URLs where the user holds rights.
+  - **Platform Policy / Future Authorized Adapters:** Recognizes known platform URLs (e.g., YouTube, TikTok, Instagram) and honestly reports `unsupported` or `auth_required` unless an official, authorized API integration is registered—never bypassing DRM, paywalls, auth, or rate limits, and never invoking `yt-dlp`.
+- **`MediaDownloadManager`:** Performs hardened, cancellable (`CancellationToken`) streaming HTTPS downloads with SSRF/DNS-rebinding protection, redirect validation, strict byte/timeout limits, MIME + magic-byte verification, and atomic staging (`.part` -> `<ProjectDir>/assets/imported/<uuid>.<ext>`), emitting `media://import-progress` events.
+- **`MediaMetadataService`:** Runs validated local `ffprobe` (`Command::args([...])`) on completed local or URL-acquired files to extract authoritative stream metadata, computes file fingerprints, and queues thumbnail/waveform generation into `~/Library/Caches/com.senzstudio.app/projects/<project_id>/`.
+- **`ImportJob` & `ImportResult`:** Tracks explicit lifecycle states (`queued -> validating -> downloading -> verifying -> probing -> completed | cancelled | unsupported | auth_required | failed`) with clean retry and cancellation handling. A pasted URL is **never** considered an imported media asset until `probing` succeeds and `media_assets` is committed.
+
+#### Local-File Import Flow
+1. User drops files or selects them via Tauri dialog (`media_import_files(paths)`).
+2. `MediaImportService` validates canonical paths, computes a fast file fingerprint (`file_size_bytes` + partial SHA-256), and invokes `MediaMetadataService` (`ffprobe`).
+3. Rust persists `media_assets` (`storage_mode = 'external'`, `source_type = 'local_file'`) in `project.db` without copying the source file and queues background thumbnail/waveform/proxy generation.
+
+#### URL Import Flow
+1. User pastes a URL into the Video Ranking clip import section (client-side pure classifier provides immediate capability/security preview without making network calls) and clicks **Import** (`media_import_url(url)`).
+2. `MediaImportService` resolves the URL via `ProviderRegistry` and verifies `ProviderCapabilities`. If unsupported or authorization is required, the job terminates cleanly with a structured error (`PlatformDownloadUnsupported` / `AuthorizationRequired`) and offers local-file import.
+3. For authorized/direct HTTPS media URLs, `MediaDownloadManager` validates HTTPS, DNS/IP safety (blocking private/loopback ranges), redirects, size cap, MIME type, and file signature while streaming to a temporary `.part` file.
+4. On completion, the verified file is atomically moved to `<ProjectDir>/assets/imported/<asset_uuid>.<ext>`, probed via `MediaMetadataService` (`ffprobe`), and committed to `project.db` (`storage_mode = 'url_downloaded'`, `source_type = 'url'`). On failure or cancellation, `.part` files are deleted cleanly.
 
 ### 5.2 Timeline Editing & Persistence Flow
 1. User edits a clip (trim, move, split, add rank badge, change volume).

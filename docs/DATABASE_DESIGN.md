@@ -102,6 +102,7 @@ Key-value settings table for application-level preferences.
 
 ```text
 project_config (1 row)
+import_jobs (0..N) ──> (0..1) media_assets
 media_assets (1) ──< (0..N) timeline_items >── (1) tracks
                                    │
                                    └──< (0..2) transitions
@@ -128,15 +129,18 @@ Single-row configuration table (`id` matches `project_registry.id` in `app.db`).
 | `updated_at` | `TEXT` | `NOT NULL` |
 
 ### 4.3 `media_assets`
-Metadata and validated external filesystem pointer for imported local files.
+Metadata and validated filesystem pointer for imported local files and project-owned URL-acquired media.
 
 | Column | Type | Constraints / Notes |
 | :--- | :--- | :--- |
 | `id` | `TEXT` | `PRIMARY KEY` (UUID) |
 | `kind` | `TEXT` | `NOT NULL CHECK (kind IN ('video', 'image', 'audio'))` |
-| `display_name` | `TEXT` | `NOT NULL` |
-| `storage_mode` | `TEXT` | `NOT NULL DEFAULT 'external' CHECK (storage_mode IN ('external', 'project_local'))` |
-| `file_path` | `TEXT` | `NOT NULL` (canonical absolute path if `external`, or relative to `<ProjectDir>/assets/` if `project_local`) |
+| `display_name` | `TEXT` | `NOT NULL` (sanitized UI display name) |
+| `storage_mode` | `TEXT` | `NOT NULL DEFAULT 'external' CHECK (storage_mode IN ('external', 'project_local', 'url_downloaded'))` |
+| `source_type` | `TEXT` | `NOT NULL DEFAULT 'local_file' CHECK (source_type IN ('local_file', 'url'))` |
+| `source_url` | `TEXT` | `NULL` (sanitized provenance URL for URL imports; never treated as imported without verified local `file_path`) |
+| `source_provider` | `TEXT` | `NULL` (e.g. `'direct_media_url'`, or future authorized provider ID) |
+| `file_path` | `TEXT` | `NOT NULL` (canonical absolute path if `external`, or relative to `<ProjectDir>/assets/` if `project_local`/`url_downloaded`) |
 | `file_size_bytes` | `INTEGER` | `NOT NULL` |
 | `content_hash` | `TEXT` | `NOT NULL` (fast partial SHA-256 for missing-media relink verification) |
 | `duration_us` | `INTEGER` | `NULL` for images; `>= 0` for video/audio |
@@ -151,6 +155,27 @@ Metadata and validated external filesystem pointer for imported local files.
 | `proxy_path` | `TEXT` | `NULL` (relative to project cache dir) |
 | `is_missing` | `INTEGER` | `NOT NULL DEFAULT 0` |
 | `imported_at` | `TEXT` | `NOT NULL` |
+
+### 4.3.1 `import_jobs`
+Tracks URL and local import job lifecycle, progress persistence, failures, and retries in `project.db`.
+
+| Column | Type | Constraints / Notes |
+| :--- | :--- | :--- |
+| `id` | `TEXT` | `PRIMARY KEY` (UUID) |
+| `source_kind` | `TEXT` | `NOT NULL CHECK (source_kind IN ('local_file', 'url'))` |
+| `source_input` | `TEXT` | `NOT NULL` (sanitized URL or local path) |
+| `provider_id` | `TEXT` | `NULL` (`'direct_media_url'`, `'youtube'`, etc.) |
+| `status` | `TEXT` | `NOT NULL CHECK (status IN ('queued', 'validating', 'downloading', 'verifying', 'probing', 'completed', 'cancelled', 'unsupported', 'auth_required', 'failed'))` |
+| `bytes_downloaded` | `INTEGER` | `NOT NULL DEFAULT 0` |
+| `total_bytes` | `INTEGER` | `NULL` |
+| `media_asset_id` | `TEXT` | `NULL REFERENCES media_assets(id) ON DELETE SET NULL` |
+| `error_code` | `TEXT` | `NULL` (maps to `AppError` code) |
+| `error_message` | `TEXT` | `NULL` |
+| `created_at` | `TEXT` | `NOT NULL` |
+| `updated_at` | `TEXT` | `NOT NULL` |
+| `finished_at` | `TEXT` | `NULL` |
+
+Index: `idx_import_jobs_status_updated ON import_jobs(status, updated_at DESC)`.
 
 ### 4.4 `tracks`
 Ordered timeline lanes.
@@ -229,7 +254,7 @@ Per-project local export history and preset recall.
 
 ## 5. Deletion, Backup & Consistency Rules
 
-- **Removing a Media Asset (`media_assets`):** Prevented (`ON DELETE RESTRICT`) while referenced by active `timeline_items`; UI prompts before cascading removal.
-- **Deleting a Project:** Removes its entry from `app.db` (`project_registry`), deletes `<ProjectDir>` (never deleting external user source files), and cleans up `~/Library/Caches/com.senzstudio.app/projects/<project_id>/`.
+- **Removing a Media Asset (`media_assets`):** Prevented (`ON DELETE RESTRICT`) while referenced by active `timeline_items`; UI prompts before cascading removal. If `storage_mode = 'url_downloaded'`, deleting the asset removes its project-owned file under `<ProjectDir>/assets/imported/`; external user files (`storage_mode = 'external'`) are **never** deleted.
+- **Deleting a Project:** Removes its entry from `app.db` (`project_registry`), deletes `<ProjectDir>` (including project-owned `assets/imported/` files, while never deleting external user source files), and cleans up `~/Library/Caches/com.senzstudio.app/projects/<project_id>/`.
 - **Backups:** Created inside `<ProjectDir>/backups/` using SQLite's online backup API (`rusqlite::backup::Backup`) or `VACUUM INTO` so backups are atomic and safe even under WAL mode.
 - **Registry Sync:** When `project.db` updates project name, resolution, FPS, or timeline duration, `GlobalDb` updates the corresponding summary row in `app.db` (`project_registry`).

@@ -17,11 +17,12 @@ description: Core architectural, stack, hybrid storage, composition consistency,
 - **Thin Rust Commands:** `#[tauri::command]` handlers validate inputs, delegate to domain/db/media/render modules, and return `Result<T, AppError>`. Never put raw SQL or FFmpeg command assembly inside command handlers.
 - **Non-Blocking `rusqlite` Hygiene:** Run all `rusqlite` calls off the UI/async reactor thread (`spawn_blocking` or DB worker), enable `PRAGMA foreign_keys = ON` + `WAL`, use `BEGIN IMMEDIATE` for writes, checkpoint WAL on project close, maintain forward-only migrations in `src-tauri/migrations/global/` and `project/`, and parameterize all SQL.
 
-## 3. Subprocess, Licensing & Security Safety
+## 3. Subprocess, URL Import, Licensing & Security Safety
 - **Local FFmpeg in Dev / No Premature Bundling:** Resolve locally installed `ffmpeg` and `ffprobe` behind a distribution-independent Rust interface. Do not bundle FFmpeg binaries until the pre-packaging licensing review is completed.
+- **Provider-Based, Rights-Respecting URL Import:** Treat all URLs as untrusted input (enforce HTTPS, redirect validation, private/loopback IP & DNS rebinding SSRF blocking, timeouts, size limits, MIME + magic-byte checks, sanitized `<ProjectDir>/assets/imported/` storage, and cancellation cleanup). Never circumvent DRM/paywalls/auth, never read browser cookies/credentials, and never add `yt-dlp` or scraping workarounds.
 - Invoke `ffmpeg` and `ffprobe` exclusively from Rust using validated canonical paths and explicit argument arrays (`Command::args([...])`). Never invoke shell strings (`sh -c`).
 - Never use `unwrap()` or `expect()` in production Rust paths; propagate errors cleanly via `AppError`.
-- Never use `any` in TypeScript or `dangerouslySetInnerHTML` in React. Never modify or delete user original source media files.
+- Never use `any` in TypeScript or `dangerouslySetInnerHTML` in React. Never modify or delete user original external source media files.
 
 ## 4. Design System Discipline
 - Follow `docs/DESIGN_SYSTEM.md`: dark neutral editor surfaces (`#111317`, `#171A20`, `#1F232B`), `#090A0D` preview matte, `#EF4444` playhead, and `font-variant-numeric: tabular-nums` on all timecodes and numeric readouts.

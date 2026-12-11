@@ -16,16 +16,18 @@ Traditional NLEs (Premiere, DaVinci Resolve, Final Cut) require tedious manual d
 
 ## 2. Operating Principles & Non-Negotiable Constraints
 
-1. **Local-First & Offline-Capable:** Every core workflow—creating projects, importing media, editing, previewing, and exporting—must work with zero internet connectivity.
+1. **Local-First & Offline-Capable Core:** Project creation, local-file import, editing, previewing, and exporting must work completely offline with zero mandatory cloud backend. Optional user-initiated **Import from URL** uses network access strictly for validated, authorized media acquisition and stores acquired media locally in the project directory.
 2. **Zero SaaS / Zero Mandatory Cloud:** No user accounts, login walls, telemetry requirements, cloud transcoding, PostgreSQL servers, or Docker containers.
-3. **Filesystem-First Hybrid Storage:** Global app state (`app.db`) tracks the project registry and preferences, while each project lives in a structured directory with its own `project.db`. Large source media files remain in their original user folders referenced by validated paths—never copied unnecessarily or stored as BLOBs in SQLite.
+3. **Filesystem-First Hybrid Storage:** Global app state (`app.db`) tracks the project registry and preferences, while each project lives in a structured directory with its own `project.db`. Large user-owned external media files remain in their original folders referenced by validated paths—never stored as BLOBs in SQLite and never duplicated unnecessarily. Media downloaded via authorized URL import is saved safely inside `<ProjectDir>/assets/imported/`.
 4. **Native Desktop Performance:** Responsive 60fps UI interactions in React backed by Rust (`rusqlite` bundled off the UI thread) and local FFmpeg/FFprobe execution.
 5. **Modular Extensibility:** Timeline tracks, clip types, SVG overlay presets, transitions, and export profiles must be modeled as extensible abstractions shared across preview and export.
 
 ---
 
-## 3. Target Users & Primary Use Cases
+## 3. Target Users, Creative Suite Positioning & Primary Use Cases
 
+- **Creative Suite Navigation (Data-Driven):** SenZ Studio launches into a desktop creative suite shell featuring **Video Ranking** as its first dedicated active tool alongside visible roadmap entries for planned tools (`Auto Clipping`, `Full Video Editor`, `AI Video Generator`, `Image Tools`, `Voiceover Tools`, `Split Screen`), plus `Library`, `Settings`, and `Help`. Navigation definitions, tool ordering, and categories are intentionally kept data-driven (`src/app/navigation.ts`) so the suite structure can evolve cleanly. Unfinished tools open dedicated Coming Soon views until implemented.
+- **Dual Media-Import Posture:** SenZ Studio treats **Import from URL** and **Import from Local Files** as two distinct primary import workflows. URL importing is strictly provider-based and rights-respecting (no DRM/paywall/auth bypass, no browser credential extraction, no `yt-dlp`).
 - **Short-Form & Long-Form Ranking Creators:** YouTube Shorts, TikTok, Reels, and YouTube Top-10 creators producing vertical (`9:16`), horizontal (`16:9`), or square (`1:1`) ranking videos.
 - **Editorial & Commentary Creators:** Creators assembling curated clips, commentary audio, background music, and animated callouts locally from large media libraries.
 
@@ -44,15 +46,28 @@ The first complete, shippable product workflow consists of nine sequential user 
 - Configure frame rate (`30 fps` default, `60 fps` supported; rational timebase stored cleanly).
 - Configure optional ranking defaults (e.g., countdown direction `10 -> 1` or `1 -> 10`).
 
-### 4.2 Import Local Video, Image, and Audio Files
-- Import via macOS native file picker or drag-and-drop from Finder into the Media Bin.
-- Supported v1 container/codec targets:
-  - **Video:** `.mp4`, `.mov`, `.mkv`, `.webm` (H.264, H.265/HEVC, VP9, ProRes)
-  - **Image:** `.png`, `.jpg`, `.jpeg`, `.webp`
-  - **Audio:** `.mp3`, `.wav`, `.aac`, `.m4a`, `.flac`
-- Automatically probe metadata via local `ffprobe` (duration, resolution, FPS, audio channels, sample rate, codec) without duplicating large files.
-- Generate lightweight local thumbnails and audio waveform peak caches asynchronously without blocking UI interaction.
-- Detect and surface missing/moved external source files gracefully with a relink action.
+### 4.2 Import Media (URL Import & Local Files)
+SenZ Studio supports **two primary media-import workflows** (both surfaced inside the Video Ranking clip import card and planned Media Bin):
+
+1. **Import from URL (Provider-Based & Rights-Respecting):**
+   - Paste a URL into the Video Link input with live source/provider recognition and an explicit **Import** action, progress bar, and **Cancel** control.
+   - **Supported in v1:** Accessible direct HTTPS media-file URLs (`DirectMediaUrlAdapter`, e.g., `.mp4`, `.mov`, `.webm`, `.mkv`, `.png`, `.jpg`, `.webp`, `.mp3`, `.wav`, `.m4a`) where the user holds rights.
+   - **Platform & Rights Compliance:**
+     - Clearly distinguish **URL recognition**, **metadata retrieval**, **preview capability**, and **authorized media download**.
+     - A pasted URL is **never** treated as an imported video until validated, safely acquired locally, signature-checked, and probed with `ffprobe`.
+     - Do **not** circumvent DRM, paywalls, login/auth gates, or platform restrictions; do **not** read browser cookies/credentials; do **not** bundle `yt-dlp` or third-party scraping extractors.
+     - For recognized platforms that restrict downloading (e.g., YouTube, TikTok, Instagram without an official authorized API integration), display a clear unsupported/authorization-required message and direct the user to **Local File Import**.
+   - Downloaded files are stored cleanly inside `<ProjectDir>/assets/imported/` (owned by the project) and verified by local `ffprobe`.
+
+2. **Import from Local Files:**
+   - Import via macOS native file picker or drag-and-drop from Finder.
+   - Supported v1 container/codec targets:
+     - **Video:** `.mp4`, `.mov`, `.mkv`, `.webm` (H.264, H.265/HEVC, VP9, ProRes)
+     - **Image:** `.png`, `.jpg`, `.jpeg`, `.webp`
+     - **Audio:** `.mp3`, `.wav`, `.aac`, `.m4a`, `.flac`
+   - Automatically probe metadata via local `ffprobe` (duration, resolution, FPS, audio channels, sample rate, codec) without duplicating large source files.
+   - Generate lightweight local thumbnails and audio waveform peak caches asynchronously without blocking UI interaction.
+   - Detect and surface missing/moved external source files gracefully with a relink action.
 
 ### 4.3 Arrange Clips on a Timeline
 - Multi-track timeline supporting at least:

@@ -18,26 +18,34 @@
 - Initialized Tauri 2 (`src-tauri/`, `tauri 2.13.0`, `tauri-plugin-log 2`) with `com.senzstudio.app` bundle identifier, strict CSP, scoped `capabilities/default.json`, and minimal temporary desktop verification screen.
 - Verified Vite startup, `pnpm typecheck`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and live macOS window launch via `pnpm tauri dev`.
 
-### Step 2+: Core Infrastructure & Project Hub *(Next)*
+### Step 2: Main Application Shell, Reference-Aligned Navigation & Dual Clip Import UI *(Completed)*
+- Installed `lucide-react` (`1.89.0`) and updated `src/styles/tokens.css` to the deep midnight creative-editor theme (`#080B14`, `#0D111D`, `#131826`, `#3B5BFF` primary accents).
+- Built reusable UI primitives (`src/components/ui/`: `Button`, `Badge`, `Card`, `PageHeader`, `ToggleSwitch`, `SliderBar`).
+- Implemented data-driven navigation (`src/app/navigation.ts`, `useAppNavigation.ts` with hash sync), collapsible persistent left sidebar (`216px`/`64px`), reference-aligned Home `Creative Tools` 3-column dashboard with category pills and offline CSS/SVG artwork, dedicated Coming Soon pages, and the continuous Video Ranking editor workspace (`RankingTitleSection`, `GeneralSettingsSection`, `PlaybackOrderSection`, collapsible `RankingClipCard` with dual URL + Local File `ClipImportSection` + pure client-side URL capability recognition, 6 underline tabs & trimming timeline, dashed `Add More Video`, `Save as Draft` / `Generate Video Ranking`, and fixed right-side `Preview` panel).
+
+### Step 3+: Core Infrastructure, Hybrid SQLite & Project Persistence *(Next)*
 - Verify provisional **macOS 13+** compatibility requirements across Tauri 2 WebKit, `rusqlite` (`bundled`), and Rust build targets.
 - Add `AppError`, `vitest`, `zod`, `zustand`, and scoped Tauri plugins (`dialog`, `fs`).
 - Implement non-blocking **`rusqlite` (`bundled`)** database layer:
   - `GlobalDb` (`app.db` + `migrations/global/0001_global_init.sql`)
-  - `ProjectDb` (`<ProjectDir>/project.db` + `migrations/project/0001_project_init.sql`)
+  - `ProjectDb` (`<ProjectDir>/project.db` + `migrations/project/0001_project_init.sql` including `media_assets` provenance columns and `import_jobs`)
   - Explicit `BEGIN IMMEDIATE` transactions, `wal_checkpoint(TRUNCATE)` on close, and online SQLite backup snapshots in `<ProjectDir>/backups/`.
 - Build typed IPC layer (`src/lib/ipc/`) + Zod schemas (`src/lib/schemas/`).
 - Implement **Project Hub**: create structured `<ProjectDir>` (9:16, 16:9, 1:1 presets, 30/60fps), list recent projects from `app.db`, open/close/switch projects cleanly, trigger backup, and delete project.
-- **Exit Criteria:** User can launch SenZ Studio offline, create/reopen/switch/backup/delete projects cleanly without blocking the UI thread, and navigate into the dark 4-pane editor shell.
+- **Exit Criteria:** User can launch SenZ Studio offline, create/reopen/switch/backup/delete projects cleanly without blocking the UI thread, and navigate into the editor workspace.
 
 ---
 
-## Milestone 2: Media Import, Local FFprobe Discovery & Caching
-**Goal:** Import external local video, image, and audio files into the Media Bin without copying large source media unnecessarily.
+## Milestone 2: Dual Media Import (Provider-Based URL + Local Files), Local FFprobe & Caching
+**Goal:** Implement both primary media-import workflows—provider-based URL import and local-file import—with strict security, rights compliance, FFprobe probing, and local caching.
 - Implement distribution-independent `BinaryResolver` in Rust to locate and validate locally installed `ffmpeg` and `ffprobe` executables (plus settings override; no bundled FFmpeg binaries yet).
-- Implement `media_import_files` Rust command: path canonicalization, file size + partial SHA-256 fingerprint, local `ffprobe` metadata parsing, `media_assets` persistence in `project.db`.
+- Implement modular Rust `media::import` subsystem:
+  - `MediaImportService`, `ProviderRegistry`, `MediaSourceAdapter` trait + capability declarations, `DirectMediaUrlAdapter` (accessible HTTPS direct media URLs), platform recognition/policy adapters (honestly reporting unsupported/auth-required platforms without `yt-dlp` or circumvention), `MediaMetadataService`, `MediaDownloadManager`, `ImportJob`, and `ImportResult`.
+  - Enforce HTTPS, redirect validation, DNS/IP SSRF blocking, size limits, timeouts, MIME + magic-byte signature validation, sanitized `<ProjectDir>/assets/imported/` storage, `.part` atomic rename, and cancellation cleanup.
+- Implement `media_import_files` (external local paths, partial SHA-256 fingerprint, never duplicating large user files) and `media_import_url` / `media_cancel_import` commands persisting `import_jobs` and `media_assets` in `project.db`.
 - Background Rust workers for thumbnail generation and audio waveform peak extraction into `~/Library/Caches/com.senzstudio.app/projects/<project_id>/`.
-- Build **Media Bin UI**: drag-and-drop + native file picker, type filters (`All`, `Video`, `Image`, `Audio`), duration/resolution badges, missing-media detection on project open, and Finder relink flow.
-- **Exit Criteria:** Dropping local `.mp4`, `.png`, and `.mp3` files displays accurate metadata, thumbnails, and waveforms while keeping original media files untouched in place.
+- Wire Video Ranking's `ClipImportSection` (URL input, live `ImportJob` progress & cancel, unsupported/auth guidance, local file picker) and **Media Bin UI** with missing-media detection & Finder relink flow.
+- **Exit Criteria:** Users can import both direct HTTPS media URLs (with SSRF/size/signature checks and cancellation) and local `.mp4`/`.png`/`.mp3` files with accurate `ffprobe` metadata, thumbnails, waveforms, and clear messaging for unsupported platforms.
 
 ---
 
