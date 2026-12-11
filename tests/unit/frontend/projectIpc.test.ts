@@ -60,7 +60,9 @@ const SAMPLE_DETAILS: ProjectDetails = {
     playback_mode: "manual",
     updated_at: "2026-12-11T12:00:00Z",
   },
-  schema_version: 1,
+  ranking_clips: [],
+  media_assets: [],
+  schema_version: 3,
 };
 
 describe("Typed Tauri IPC client and Zod project contracts", () => {

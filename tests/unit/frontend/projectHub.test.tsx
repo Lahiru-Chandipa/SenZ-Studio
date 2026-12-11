@@ -70,7 +70,9 @@ function makeProjectDetails(overrides?: {
       playback_mode: overrides?.playbackMode ?? "manual",
       updated_at: updatedAt,
     },
-    schema_version: 1,
+    ranking_clips: [],
+    media_assets: [],
+    schema_version: 3,
   };
 }
 
@@ -126,7 +128,7 @@ describe("Project Hub (Library) and Video Ranking IPC integration", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Video Ranking" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("Top 5 Cities")).toBeInTheDocument();
+    expect(within(screen.getByRole("banner")).getByText("Top 5 Cities")).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(/Created project "Top 5 Cities"/);
   });
 

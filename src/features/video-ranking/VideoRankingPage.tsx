@@ -8,6 +8,7 @@ import { formatFpsLabel } from "../../lib/schemas/project";
 import { useProjectStore } from "../../stores/projectStore";
 import { GeneralSettingsSection } from "./GeneralSettingsSection";
 import { PlaybackOrderSection } from "./PlaybackOrderSection";
+import { ProjectMediaStrip } from "./ProjectMediaStrip";
 import { RankingClipCard } from "./RankingClipCard";
 import { RankingPreviewPanel } from "./RankingPreviewPanel";
 import { RankingTitleSection } from "./RankingTitleSection";
@@ -29,7 +30,8 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
   const saveDraft = useProjectStore((s) => s.saveDraft);
   const closeProject = useProjectStore((s) => s.closeProject);
   const refreshActiveProject = useProjectStore((s) => s.refreshActiveProject);
-  const clearFeedback = useProjectStore((s) => s.clearFeedback);
+  const clearError = useProjectStore((s) => s.clearError);
+  const clearNotice = useProjectStore((s) => s.clearNotice);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerShowCreate, setDrawerShowCreate] = useState(false);
@@ -60,11 +62,13 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
     }
   }, [refreshActiveProject]);
 
-  // Hydrate form controls whenever a project is opened, updated, or closed
+  // Hydrate form controls ONLY when switching projects or after a saved draft update,
+  // so importing media into activeProject.media_assets never overwrites unsaved form edits.
   const activeProjectId = activeProject?.config.id ?? null;
   const activeRankingUpdatedAt = activeProject?.ranking_config.updated_at ?? null;
   useEffect(() => {
-    if (!activeProject) {
+    const current = useProjectStore.getState().activeProject;
+    if (!current) {
       setRankingTitle("");
       setVideoHeightPercent(DEFAULT_VIDEO_HEIGHT);
       setBackgroundColor(DEFAULT_BACKGROUND_COLOR);
@@ -74,13 +78,13 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
       return;
     }
 
-    setRankingTitle(activeProject.ranking_config.title_text);
-    setVideoHeightPercent(activeProject.ranking_config.video_height_percent);
-    setBackgroundColor(activeProject.config.background_color);
-    setEnableCaption(activeProject.ranking_config.enable_caption);
-    setCustomPlaybackOrder(activeProject.ranking_config.custom_playback_order);
-    setPlaybackMode(activeProject.ranking_config.playback_mode);
-  }, [activeProject, activeProjectId, activeRankingUpdatedAt]);
+    setRankingTitle(current.ranking_config.title_text);
+    setVideoHeightPercent(current.ranking_config.video_height_percent);
+    setBackgroundColor(current.config.background_color);
+    setEnableCaption(current.ranking_config.enable_caption);
+    setCustomPlaybackOrder(current.ranking_config.custom_playback_order);
+    setPlaybackMode(current.ranking_config.playback_mode);
+  }, [activeProjectId, activeRankingUpdatedAt]);
 
   const handleSaveAsDraft = async () => {
     const normalizedColor = backgroundColor.trim().toUpperCase();
@@ -178,7 +182,20 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
         {/* Continuous Scrollable Editor Body */}
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           <div className="mx-auto flex max-w-[780px] flex-col gap-4 pb-8">
-            <FeedbackBanner error={error} notice={notice} onDismiss={clearFeedback} />
+            <FeedbackBanner
+              error={error}
+              notice={notice}
+              onDismissError={clearError}
+              onDismissNotice={clearNotice}
+            />
+
+            {/* Active Project Media Assets (visible immediately on open/reopen with Import & Relink) */}
+            {activeProject ? (
+              <ProjectMediaStrip
+                projectName={activeProject.config.name}
+                assets={activeProject.media_assets}
+              />
+            ) : null}
 
             {/* 1. Video Ranking Title & Formatting Toolbar */}
             <RankingTitleSection
@@ -207,8 +224,8 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
               onPlaybackModeChange={setPlaybackMode}
             />
 
-            {/* 4. Individual Ranking Clip Cards */}
-            <div className="flex flex-col gap-4">
+            {/* 4. Individual Ranking Clip Cards (keyed by project so stale temporary selections never leak across projects) */}
+            <div key={activeProjectId ?? "no-project"} className="flex flex-col gap-4">
               <RankingClipCard rankNumber={1} defaultExpanded />
               <RankingClipCard rankNumber={2} defaultExpanded={false} />
             </div>

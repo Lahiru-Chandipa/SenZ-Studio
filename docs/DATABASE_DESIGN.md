@@ -98,7 +98,7 @@ Key-value settings table for application-level preferences.
 
 ---
 
-## 4. Per-Project Database Schema (`project.db` — Implemented `0001_project_init.sql`)
+## 4. Per-Project Database Schema (`project.db` — Implemented `0001_project_init.sql` + `0002_media_content_hash_index.sql`)
 
 ```text
 project_config (1 row) ──< (0..1) ranking_configs ──< (0..N) ranking_clips >── (0..1) media_assets
@@ -142,7 +142,7 @@ Metadata and validated filesystem pointer for imported local files and project-o
 | `source_provider` | `TEXT` | `NULL` (e.g. `'direct_media_url'`, or future authorized provider ID) |
 | `file_path` | `TEXT` | `NOT NULL` (canonical absolute path if `external`, or relative to `<ProjectDir>/assets/` if `project_local`/`url_downloaded`) |
 | `file_size_bytes` | `INTEGER` | `NOT NULL` |
-| `content_hash` | `TEXT` | `NOT NULL` (fast partial SHA-256 for missing-media relink verification) |
+| `content_hash` | `TEXT` | `NOT NULL` (definitive full-file streaming SHA-256 hex digest for deduplication and missing-media relink verification) |
 | `duration_us` | `INTEGER` | `NULL` for images; `>= 0` for video/audio |
 | `width` | `INTEGER` | `NULL` for audio |
 | `height` | `INTEGER` | `NULL` for audio |
@@ -155,6 +155,8 @@ Metadata and validated filesystem pointer for imported local files and project-o
 | `proxy_path` | `TEXT` | `NULL` (relative to project cache dir) |
 | `is_missing` | `INTEGER` | `NOT NULL DEFAULT 0` |
 | `imported_at` | `TEXT` | `NOT NULL` |
+
+Indexes: `idx_media_assets_kind ON media_assets(kind)` (`0001`) and `idx_media_assets_content_hash ON media_assets(content_hash)` (`0002`, supporting atomic full-file SHA-256 duplicate detection and SHA-256-verified external relinking).
 
 ### 4.3.1 `import_jobs`
 Tracks URL and local import job lifecycle, progress persistence, failures, and retries in `project.db`.
@@ -207,11 +209,16 @@ Ordered Video Ranking clip cards linked to external or URL-acquired `media_asset
 | `end_us` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (end_us >= start_us)` |
 | `volume` | `REAL` | `NOT NULL DEFAULT 1.0 CHECK (volume >= 0.0 AND volume <= 2.0)` |
 | `title_text` | `TEXT` | `NOT NULL DEFAULT ''` |
-| `properties_json` | `TEXT` | `NOT NULL DEFAULT '{"schemaVersion":1}'` (number appearance, size/position, voiceover, animation/transition, SFX) |
+| `properties_json` | `TEXT` | `NOT NULL DEFAULT '{"schemaVersion":1}'` (`schemaVersion: 1` JSON validated by `domain/ranking.rs` & `schemas/ranking.ts`: `position`, `number_appearance`, `title_style`, `animation_transition`, `voiceover_volume`, `sfx_gain`) |
 | `created_at` | `TEXT` | `NOT NULL` |
 | `updated_at` | `TEXT` | `NOT NULL` |
 
-Index: `idx_ranking_clips_playback_order ON ranking_clips(ranking_config_id, playback_order ASC)`.
+Indexes:
+- `idx_ranking_clips_playback_order ON ranking_clips(ranking_config_id, playback_order ASC)` (`0001`).
+- `idx_ranking_clips_media_asset ON ranking_clips(media_asset_id)` (`0003`, supports fast shared-asset reference lookups and safe relink/missing-media status resolution).
+- `idx_ranking_clips_rank_number ON ranking_clips(ranking_config_id, rank_number ASC)` (`0003`, supports ordered slot listing and rank compaction).
+
+Multiple `ranking_clips` rows may reference the same `media_asset_id` simultaneously while maintaining completely independent `start_us`, `end_us`, `volume`, `title_text`, and `properties_json`. Clearing a slot (`media_asset_id = NULL`) or deleting a slot never deletes the underlying `media_assets` record.
 
 ### 4.4 `tracks`
 Ordered timeline lanes.

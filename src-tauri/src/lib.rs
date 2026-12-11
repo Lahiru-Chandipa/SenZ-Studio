@@ -2,6 +2,7 @@ pub mod commands;
 pub mod db;
 pub mod domain;
 pub mod error;
+pub mod media;
 pub mod services;
 
 use tauri::Manager;
@@ -9,6 +10,7 @@ use tauri::Manager;
 /// Configures and runs the Tauri 2 desktop application.
 pub fn run() -> Result<(), tauri::Error> {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -24,6 +26,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 .map_err(|err| std::io::Error::other(err.to_string()))?;
             let db_manager = db::DatabaseManager::new(global_db);
             app.manage(services::ProjectService::new(db_manager, projects_root));
+            app.manage(media::ffprobe::MediaMetadataService::default());
 
             Ok(())
         })
@@ -34,6 +37,19 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::project::close_project,
             commands::project::get_project_details,
             commands::project::save_project_draft,
+            commands::media::pick_and_validate_local_media,
+            commands::media::validate_local_media_paths,
+            commands::media::probe_local_media,
+            commands::media::import_local_media_files,
+            commands::media::list_project_media,
+            commands::media::relink_media_asset,
+            commands::ranking::list_ranking_clips,
+            commands::ranking::add_ranking_clip,
+            commands::ranking::assign_media_to_ranking_clip,
+            commands::ranking::import_and_assign_media_to_ranking_clip,
+            commands::ranking::update_ranking_clip,
+            commands::ranking::reorder_ranking_clips,
+            commands::ranking::delete_ranking_clip,
         ])
         .build(tauri::generate_context!())?;
 

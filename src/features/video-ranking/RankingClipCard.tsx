@@ -12,7 +12,8 @@ import {
   Volume2,
 } from "lucide-react";
 import { SliderBar } from "../../components/ui/SliderBar";
-import { ClipImportSection } from "./ClipImportSection";
+import { formatDurationSecondsUs, formatTimecodeUs } from "../../lib/schemas/media";
+import { ClipImportSection, type ClipSelectedMedia } from "./ClipImportSection";
 
 type ClipConfigTabId =
   | "video-title"
@@ -46,6 +47,12 @@ export function RankingClipCard({
 }: RankingClipCardProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [activeTab, setActiveTab] = useState<ClipConfigTabId>("size-position");
+  const [selectedMedia, setSelectedMedia] = useState<ClipSelectedMedia | null>(null);
+
+  const probedDurationUs = selectedMedia?.duration_us ?? null;
+  const endAtDisplay = probedDurationUs !== null ? formatDurationSecondsUs(probedDurationUs) : "0.0s";
+  const monitorTimecode =
+    probedDurationUs !== null ? `0:00 / ${formatTimecodeUs(probedDurationUs)}` : "0:00 / 0:00";
 
   return (
     <article
@@ -99,7 +106,11 @@ export function RankingClipCard({
       {expanded ? (
         <div className="space-y-4 border-t border-[var(--border-subtle)] px-4 pt-4 pb-4">
           {/* Dual Media Import Section: URL Import + Local File Import */}
-          <ClipImportSection rankNumber={rankNumber} />
+          <ClipImportSection
+            rankNumber={rankNumber}
+            selectedMedia={selectedMedia}
+            onMediaSelected={setSelectedMedia}
+          />
 
           {/* Centered Compact Clip Monitor matching Screenshot 5 */}
           <div className="mx-auto flex aspect-[16/10] w-full max-w-[300px] flex-col justify-between overflow-hidden rounded-[8px] border border-[var(--border-subtle)] bg-[#06080f] shadow-inner">
@@ -109,17 +120,17 @@ export function RankingClipCard({
                 strokeWidth={1.6}
                 aria-hidden="true"
               />
-              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-                No clip loaded
+              <span className="max-w-full truncate text-[11px] font-medium text-[var(--text-secondary)]">
+                {selectedMedia ? selectedMedia.display_name : "No clip loaded"}
               </span>
               <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
-                Clip info · — × —
+                {selectedMedia ? selectedMedia.summary : "Clip info · — × —"}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2 bg-black/55 px-2.5 py-1.5 text-[var(--text-muted)]">
               <div className="flex items-center gap-2">
                 <Play className="h-3 w-3" strokeWidth={1.7} aria-hidden="true" />
-                <span className="font-mono-code text-[10px]">0:00 / 0:00</span>
+                <span className="font-mono-code text-[10px]">{monitorTimecode}</span>
               </div>
               <div className="flex items-center gap-2">
                 <Volume2 className="h-3 w-3" strokeWidth={1.7} aria-hidden="true" />
@@ -150,7 +161,7 @@ export function RankingClipCard({
                 />
                 <span className="text-[var(--text-secondary)]">End at</span>
                 <span className="font-mono-code font-semibold text-[var(--text-primary)]">
-                  0.0s
+                  {endAtDisplay}
                 </span>
               </div>
             </div>

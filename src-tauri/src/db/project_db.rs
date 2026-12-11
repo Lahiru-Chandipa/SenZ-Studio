@@ -242,6 +242,56 @@ impl ProjectDb {
             .await
     }
 
+    pub async fn list_ranking_clips_by_rank(
+        &self,
+        ranking_config_id: String,
+    ) -> AppResult<Vec<RankingClip>> {
+        self.with_conn(move |conn| {
+            project_repo::list_ranking_clips_by_rank(conn, &ranking_config_id)
+        })
+        .await
+    }
+
+    pub async fn get_ranking_clip(&self, clip_id: String) -> AppResult<Option<RankingClip>> {
+        self.with_conn(move |conn| project_repo::get_ranking_clip(conn, &clip_id))
+            .await
+    }
+
+    /// Idempotently seeds 2 default empty ranking slots (`Video Rank 1` and `Video Rank 2`)
+    /// inside a single `BEGIN IMMEDIATE` transaction ONLY when `ranking_clips` has 0 rows
+    /// for `ranking_config_id`. Never duplicates slots on repeated project opens.
+    pub async fn ensure_default_ranking_slots(
+        &self,
+        ranking_config_id: String,
+        default_properties_json: String,
+    ) -> AppResult<Vec<RankingClip>> {
+        self.with_write_tx(move |tx| {
+            let count = project_repo::count_ranking_clips(tx, &ranking_config_id)?;
+            if count == 0 {
+                let now = Utc::now().to_rfc3339();
+                for rank_num in 1_i64..=2_i64 {
+                    let clip = RankingClip {
+                        id: Uuid::new_v4().to_string(),
+                        ranking_config_id: ranking_config_id.clone(),
+                        rank_number: rank_num,
+                        playback_order: rank_num - 1,
+                        media_asset_id: None,
+                        start_us: 0,
+                        end_us: 0,
+                        volume: 1.0,
+                        title_text: String::new(),
+                        properties_json: default_properties_json.clone(),
+                        created_at: now.clone(),
+                        updated_at: now.clone(),
+                    };
+                    project_repo::upsert_ranking_clip(tx, &clip)?;
+                }
+            }
+            project_repo::list_ranking_clips_by_rank(tx, &ranking_config_id)
+        })
+        .await
+    }
+
     pub async fn reorder_ranking_clips(&self, ordered_clip_ids: Vec<String>) -> AppResult<()> {
         self.with_write_tx(move |tx| project_repo::reorder_ranking_clips(tx, &ordered_clip_ids))
             .await
@@ -266,6 +316,94 @@ impl ProjectDb {
             .await
     }
 
+    pub async fn get_media_asset_by_hash(
+        &self,
+        content_hash: String,
+    ) -> AppResult<Option<MediaAsset>> {
+        self.with_conn(move |conn| project_repo::get_media_asset_by_hash(conn, &content_hash))
+            .await
+    }
+
+    /// Atomically deduplicates (by full-file SHA-256 `content_hash`) or inserts a `media_assets`
+    /// row together with its completed `import_jobs` audit record inside a single
+    /// `BEGIN IMMEDIATE` transaction.
+    ///
+    /// Returns `(persisted_asset, deduplicated)`.
+    pub async fn commit_imported_media_asset(
+        &self,
+        asset: MediaAsset,
+        mut job: ImportJob,
+    ) -> AppResult<(MediaAsset, bool)> {
+        self.with_write_tx(move |tx| {
+            if let Some(mut existing) =
+                project_repo::get_media_asset_by_hash(tx, &asset.content_hash)?
+            {
+                // If the existing external record was marked missing and the user just re-imported
+                // the exact same file from a valid path, heal the reference automatically.
+                if existing.is_missing && existing.storage_mode == "external" {
+                    project_repo::relink_media_asset_path(
+                        tx,
+                        &existing.id,
+                        &asset.file_path,
+                        &asset.display_name,
+                    )?;
+                    existing.file_path = asset.file_path;
+                    existing.display_name = asset.display_name;
+                    existing.is_missing = false;
+                }
+                job.media_asset_id = Some(existing.id.clone());
+                project_repo::upsert_import_job(tx, &job)?;
+                return Ok((existing, true));
+            }
+
+            job.media_asset_id = Some(asset.id.clone());
+            project_repo::upsert_media_asset(tx, &asset)?;
+            project_repo::upsert_import_job(tx, &job)?;
+            Ok((asset, false))
+        })
+        .await
+    }
+
+    /// Updates `is_missing` flags in a single `BEGIN IMMEDIATE` transaction for assets whose
+    /// on-disk availability changed.
+    pub async fn batch_set_media_missing(&self, updates: Vec<(String, bool)>) -> AppResult<()> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        self.with_write_tx(move |tx| {
+            for (asset_id, is_missing) in updates {
+                project_repo::set_media_asset_missing(tx, &asset_id, is_missing)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn relink_media_asset(
+        &self,
+        asset_id: String,
+        new_file_path: String,
+        new_display_name: String,
+    ) -> AppResult<MediaAsset> {
+        self.with_write_tx(move |tx| {
+            let updated = project_repo::relink_media_asset_path(
+                tx,
+                &asset_id,
+                &new_file_path,
+                &new_display_name,
+            )?;
+            if !updated {
+                return Err(AppError::NotFound(format!(
+                    "Media asset '{asset_id}' was not found"
+                )));
+            }
+            project_repo::get_media_asset(tx, &asset_id)?.ok_or_else(|| {
+                AppError::NotFound(format!("Media asset '{asset_id}' was not found"))
+            })
+        })
+        .await
+    }
+
     pub async fn delete_media_asset(&self, asset_id: String) -> AppResult<bool> {
         self.with_write_tx(move |tx| project_repo::delete_media_asset(tx, &asset_id))
             .await
@@ -273,6 +411,11 @@ impl ProjectDb {
 
     pub async fn upsert_import_job(&self, job: ImportJob) -> AppResult<()> {
         self.with_write_tx(move |tx| project_repo::upsert_import_job(tx, &job))
+            .await
+    }
+
+    pub async fn list_import_jobs(&self, limit: Option<usize>) -> AppResult<Vec<ImportJob>> {
+        self.with_conn(move |conn| project_repo::list_import_jobs(conn, limit))
             .await
     }
 

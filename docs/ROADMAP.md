@@ -42,16 +42,35 @@
 
 ---
 
-## Milestone 2: Dual Media Import (Provider-Based URL + Local Files), Local FFprobe & Caching
+## Milestone 2: Dual Media Import (Provider-Based URL + Local Files), Local FFprobe & Caching *(In Progress)*
 **Goal:** Implement both primary media-import workflows—provider-based URL import and local-file import—with strict security, rights compliance, FFprobe probing, and local caching.
-- Implement distribution-independent `BinaryResolver` in Rust to locate and validate locally installed `ffmpeg` and `ffprobe` executables (plus settings override; no bundled FFmpeg binaries yet).
-- Implement modular Rust `media::import` subsystem:
-  - `MediaImportService`, `ProviderRegistry`, `MediaSourceAdapter` trait + capability declarations, `DirectMediaUrlAdapter` (accessible HTTPS direct media URLs), platform recognition/policy adapters (honestly reporting unsupported/auth-required platforms without `yt-dlp` or circumvention), `MediaMetadataService`, `MediaDownloadManager`, `ImportJob`, and `ImportResult`.
-  - Enforce HTTPS, redirect validation, DNS/IP SSRF blocking, size limits, timeouts, MIME + magic-byte signature validation, sanitized `<ProjectDir>/assets/imported/` storage, `.part` atomic rename, and cancellation cleanup.
-- Implement `media_import_files` (external local paths, partial SHA-256 fingerprint, never duplicating large user files) and `media_import_url` / `media_cancel_import` commands persisting `import_jobs` and `media_assets` in `project.db`.
-- Background Rust workers for thumbnail generation and audio waveform peak extraction into `~/Library/Caches/com.senzstudio.app/projects/<project_id>/`.
-- Wire Video Ranking's `ClipImportSection` (URL input, live `ImportJob` progress & cancel, unsupported/auth guidance, local file picker) and **Media Bin UI** with missing-media detection & Finder relink flow.
-- **Exit Criteria:** Users can import both direct HTTPS media URLs (with SSRF/size/signature checks and cancellation) and local `.mp4`/`.png`/`.mp3` files with accurate `ffprobe` metadata, thumbnails, waveforms, and clear messaging for unsupported platforms.
+
+### Stage 1: Native Local Media Import *(Completed)*
+- Registered `tauri-plugin-dialog` in `src-tauri/src/lib.rs` (keeping `capabilities/default.json` at minimal `core:default` with no broad `fs` grants).
+- Implemented `src-tauri/src/media/format.rs` and `local_import.rs` for non-blocking (`spawn_blocking`) existence, readability, file-size, extension allowlist, and magic-byte + container header signature validation across Video (`MP4`, `MOV`, `MKV`, `WebM`), Image (`PNG`, `JPG/JPEG`, `WebP`), and Audio (`MP3`, `WAV`, `AAC`, `M4A`, `FLAC`), explicitly rejecting disguised HTML/scripts/executables and cross-kind mismatches.
+- Added thin Rust commands (`pick_and_validate_local_media`, `validate_local_media_paths`), Zod frontend contracts (`src/lib/schemas/media.ts`, `src/lib/ipc/media.ts`), and wired **Browse Files** in `ClipImportSection` + `RankingClipCard` while preserving screenshot fidelity.
+
+### Stage 2: FFprobe Metadata Extraction *(Completed)*
+- Implemented distribution-independent `BinaryResolver` (`src-tauri/src/media/binary_resolver.rs`) locating optional overrides, standard macOS Homebrew/system directories (`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`), and `PATH`, verifying executable identity via `-version` with strict timeouts.
+- Implemented non-blocking `MediaMetadataService` (`src-tauri/src/media/ffprobe.rs`) invoking local `ffprobe` via `tokio::process::Command::args([...])` (with `--` path delimiter and `kill_on_drop(true)` timeout), parsing exact integer-microsecond durations (pure integer decimal parser, zero floating-point drift) and GCD-reduced rational FPS across video, still image (no duration required), and audio (ignoring `attached_pic` cover art).
+- Added `probe_local_media` command, enriched `pick_and_validate_local_media` & `validate_local_media_paths` with real `ProbedMediaMetadata`, updated Zod schemas (`ProbedMediaMetadataSchema`), and wired live probed resolution/duration/FPS/codec readouts into `ClipImportSection` & `RankingClipCard`.
+
+### Stage 3: Media Storage, Definitive SHA-256 & SQLite Persistence *(Completed)*
+- Added forward-only project migration `0002_media_content_hash_index.sql` (`idx_media_assets_content_hash` on `media_assets(content_hash)`, upgrading `project.db` to schema v2 with automatic pre-migration backup for existing v1 projects).
+- Implemented `src-tauri/src/media/hash.rs` computing definitive full-file streaming SHA-256 digests in 64 KiB chunks inside `tokio::task::spawn_blocking` with `CancellationToken` support (never partial hashing, never loading files into RAM).
+- Implemented `src-tauri/src/media/persistence.rs` and atomic `ProjectDb::commit_imported_media_asset` (`BEGIN IMMEDIATE` transaction) persisting `media_assets` (`storage_mode = 'external'`, original user files untouched) + `import_jobs` (`completed` / `failed` / `cancelled`), deduplicating identical content by full SHA-256, detecting missing external media on project open/reopen (`is_missing`), and verifying full SHA-256 before accepting relinked files (`CONTENT_HASH_MISMATCH` on mismatch).
+- Added thin Rust commands (`import_local_media_files`, `list_project_media`, `relink_media_asset`), included `media_assets` in `ProjectDetails`, extracted `src/lib/schemas/time.ts` to keep Zod schemas acyclic, updated `useProjectStore`, and added `ProjectMediaStrip` + active-project persistence in `ClipImportSection` / `VideoRankingPage`.
+
+### Stage 4A: Ranking Slot Database & Rust IPC Foundation *(Completed — Prioritized Core Workflow)*
+- Added forward-only project migration `0003_ranking_clips_indexes.sql` (`idx_ranking_clips_media_asset` on `ranking_clips(media_asset_id)` and `idx_ranking_clips_rank_number` on `ranking_clips(ranking_config_id, rank_number ASC)`, upgrading `project.db` to schema v3 with automatic pre-migration backup for existing v1/v2 projects).
+- Implemented versioned `RankingClipProperties` (`schemaVersion: 1`, `src-tauri/src/domain/ranking.rs`) validating independent per-slot position offsets, rank badge appearance, title style, animation/transition presets, voiceover volume, and SFX gain.
+- Implemented `RankingService` (`src-tauri/src/services/ranking_service.rs`) and `ProjectDb` / `project_repo` helpers for idempotent 2-slot seeding (`Rank 1`, `Rank 2` without duplicating on repeated opens), `add_slot`, `assign_media_to_slot` (assign/replace/clear without deleting `media_assets` and validating project ownership), `import_and_assign_local_media_to_slot`, `update_slot` (integer microsecond trim bounds validated against source duration + independent per-slot properties), `reorder_slots` (playback order & optional rank renumbering), and `delete_slot` (keeping >= 1 slot and compacting ranks/order).
+- Added 7 thin `#[tauri::command]` handlers (`src-tauri/src/commands/ranking.rs`), hydrated `ranking_clips` inside `ProjectDetails` on project open/reopen, and added strict TypeScript Zod schemas + typed IPC client (`src/lib/schemas/ranking.ts`, `src/lib/ipc/ranking.ts`).
+
+### Remaining Stages *(Next — Gated)*
+- **Stage 4B (Next):** Video Ranking Slot UI & compact/collapsible `ProjectMediaStrip` — select already-imported Project Media directly inside any ranking slot without re-browsing Finder, direct in-slot Browse Files import, per-slot independent editing persistence, replace/remove media without deleting underlying assets, Add/Delete/Reorder slots, and full restore on reopen.
+- **Stage 5:** Optional secure streaming direct HTTPS media downloader (`MediaDownloadManager` with `reqwest` `rustls` + `stream`, SSRF/DNS IP pinning, per-hop redirect validation, size limits, timeouts, `CancellationToken`, `.part` cleanup, magic-byte + `ffprobe` verification, atomic finalization).
+- **Stage 6:** Complete Milestone 2 verification, progress/cancellation UX polish, and manual QA sign-off.
 
 ---
 

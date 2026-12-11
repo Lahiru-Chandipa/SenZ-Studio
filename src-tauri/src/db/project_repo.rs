@@ -207,15 +207,98 @@ pub fn list_ranking_clips(
     Ok(clips)
 }
 
-/// Updates playback ordering for a batch of ranking clip IDs (must run inside a transaction).
-pub fn reorder_ranking_clips(conn: &Connection, ordered_clip_ids: &[String]) -> AppResult<()> {
+/// Lists all ranking clips for a ranking config ordered by `rank_number ASC, playback_order ASC`.
+pub fn list_ranking_clips_by_rank(
+    conn: &Connection,
+    ranking_config_id: &str,
+) -> AppResult<Vec<RankingClip>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, ranking_config_id, rank_number, playback_order, media_asset_id,
+                start_us, end_us, volume, title_text, properties_json, created_at, updated_at
+         FROM ranking_clips
+         WHERE ranking_config_id = ?1
+         ORDER BY rank_number ASC, playback_order ASC;",
+    )?;
+    let rows = stmt.query_map(params![ranking_config_id], map_ranking_clip_row)?;
+    let mut clips = Vec::new();
+    for row in rows {
+        clips.push(row?);
+    }
+    Ok(clips)
+}
+
+/// Fetches a single ranking clip slot by ID.
+pub fn get_ranking_clip(conn: &Connection, clip_id: &str) -> AppResult<Option<RankingClip>> {
+    let clip = conn
+        .query_row(
+            "SELECT id, ranking_config_id, rank_number, playback_order, media_asset_id,
+                    start_us, end_us, volume, title_text, properties_json, created_at, updated_at
+             FROM ranking_clips WHERE id = ?1;",
+            params![clip_id],
+            map_ranking_clip_row,
+        )
+        .optional()?;
+    Ok(clip)
+}
+
+/// Counts existing ranking clip slots belonging to `ranking_config_id`.
+pub fn count_ranking_clips(conn: &Connection, ranking_config_id: &str) -> AppResult<i64> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM ranking_clips WHERE ranking_config_id = ?1;",
+        params![ranking_config_id],
+        |row| row.get(0),
+    )?;
+    Ok(count)
+}
+
+/// Updates playback ordering (and optionally renumbers `rank_number = 1..=N`) for a batch
+/// of ranking clip IDs inside an active transaction.
+pub fn update_ranking_clip_order(
+    conn: &Connection,
+    ordered_clip_ids: &[String],
+    update_rank_numbers: bool,
+) -> AppResult<()> {
     let now = Utc::now().to_rfc3339();
     for (index, clip_id) in ordered_clip_ids.iter().enumerate() {
         let order_i64 = i64::try_from(index)
             .map_err(|_| AppError::Validation("Clip order index overflow".to_string()))?;
+        let affected = if update_rank_numbers {
+            let rank_i64 = order_i64 + 1;
+            conn.execute(
+                "UPDATE ranking_clips
+                 SET rank_number = ?2, playback_order = ?3, updated_at = ?4
+                 WHERE id = ?1;",
+                params![clip_id, rank_i64, order_i64, now],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE ranking_clips SET playback_order = ?2, updated_at = ?3 WHERE id = ?1;",
+                params![clip_id, order_i64, now],
+            )?
+        };
+        if affected == 0 {
+            return Err(AppError::NotFound(format!(
+                "Ranking clip '{clip_id}' not found"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Updates playback ordering for a batch of ranking clip IDs (must run inside a transaction).
+pub fn reorder_ranking_clips(conn: &Connection, ordered_clip_ids: &[String]) -> AppResult<()> {
+    update_ranking_clip_order(conn, ordered_clip_ids, false)
+}
+
+/// Renumbers `rank_number = 1..=N` for the given clip IDs without modifying `playback_order`.
+pub fn update_ranking_clip_ranks(conn: &Connection, ordered_clip_ids: &[String]) -> AppResult<()> {
+    let now = Utc::now().to_rfc3339();
+    for (index, clip_id) in ordered_clip_ids.iter().enumerate() {
+        let rank_num = i64::try_from(index + 1)
+            .map_err(|_| AppError::Validation("Rank index overflow".to_string()))?;
         let affected = conn.execute(
-            "UPDATE ranking_clips SET playback_order = ?2, updated_at = ?3 WHERE id = ?1;",
-            params![clip_id, order_i64, now],
+            "UPDATE ranking_clips SET rank_number = ?2, updated_at = ?3 WHERE id = ?1;",
+            params![clip_id, rank_num, now],
         )?;
         if affected == 0 {
             return Err(AppError::NotFound(format!(
@@ -346,6 +429,53 @@ pub fn get_media_asset(conn: &Connection, asset_id: &str) -> AppResult<Option<Me
     Ok(asset)
 }
 
+/// Looks up an existing media asset by its definitive full-file SHA-256 `content_hash`.
+pub fn get_media_asset_by_hash(
+    conn: &Connection,
+    content_hash: &str,
+) -> AppResult<Option<MediaAsset>> {
+    let asset = conn
+        .query_row(
+            "SELECT id, kind, display_name, storage_mode, source_type, source_url, source_provider,
+                    file_path, file_size_bytes, content_hash, duration_us, width, height, fps_num, fps_den,
+                    has_audio, codec_name, thumbnail_path, waveform_path, proxy_path, is_missing, imported_at
+             FROM media_assets WHERE content_hash = ?1 LIMIT 1;",
+            params![content_hash],
+            map_media_asset_row,
+        )
+        .optional()?;
+    Ok(asset)
+}
+
+/// Updates only the `is_missing` flag for a media asset.
+pub fn set_media_asset_missing(
+    conn: &Connection,
+    asset_id: &str,
+    is_missing: bool,
+) -> AppResult<bool> {
+    let affected = conn.execute(
+        "UPDATE media_assets SET is_missing = ?2 WHERE id = ?1;",
+        params![asset_id, bool_to_int(is_missing)],
+    )?;
+    Ok(affected > 0)
+}
+
+/// Updates a relinked media asset's canonical file path, display name, and clears `is_missing`.
+pub fn relink_media_asset_path(
+    conn: &Connection,
+    asset_id: &str,
+    new_file_path: &str,
+    new_display_name: &str,
+) -> AppResult<bool> {
+    let affected = conn.execute(
+        "UPDATE media_assets
+         SET file_path = ?2, display_name = ?3, is_missing = 0
+         WHERE id = ?1;",
+        params![asset_id, new_file_path, new_display_name],
+    )?;
+    Ok(affected > 0)
+}
+
 /// Attempts to delete a media asset, mapping FK restriction to `AppError::AssetInUse`.
 pub fn delete_media_asset(conn: &Connection, asset_id: &str) -> AppResult<bool> {
     match conn.execute("DELETE FROM media_assets WHERE id = ?1;", params![asset_id]) {
@@ -396,6 +526,63 @@ pub fn upsert_import_job(conn: &Connection, job: &ImportJob) -> AppResult<()> {
         ],
     )?;
     Ok(())
+}
+
+/// Lists recent import job records ordered by `updated_at DESC`.
+pub fn list_import_jobs(conn: &Connection, limit: Option<usize>) -> AppResult<Vec<ImportJob>> {
+    let sql = match limit {
+        Some(_) => {
+            "SELECT id, source_kind, source_input, provider_id, status, bytes_downloaded,
+                    total_bytes, media_asset_id, error_code, error_message,
+                    created_at, updated_at, finished_at
+             FROM import_jobs ORDER BY updated_at DESC LIMIT ?1;"
+        }
+        None => {
+            "SELECT id, source_kind, source_input, provider_id, status, bytes_downloaded,
+                    total_bytes, media_asset_id, error_code, error_message,
+                    created_at, updated_at, finished_at
+             FROM import_jobs ORDER BY updated_at DESC;"
+        }
+    };
+
+    let mut stmt = conn.prepare(sql)?;
+    let mut jobs = Vec::new();
+    let map_row = |row: &Row<'_>| -> rusqlite::Result<ImportJob> {
+        Ok(ImportJob {
+            id: row.get(0)?,
+            source_kind: row.get(1)?,
+            source_input: row.get(2)?,
+            provider_id: row.get(3)?,
+            status: row.get(4)?,
+            bytes_downloaded: row.get(5)?,
+            total_bytes: row.get(6)?,
+            media_asset_id: row.get(7)?,
+            error_code: row.get(8)?,
+            error_message: row.get(9)?,
+            created_at: row.get(10)?,
+            updated_at: row.get(11)?,
+            finished_at: row.get(12)?,
+        })
+    };
+
+    match limit {
+        Some(lim) => {
+            let lim_i64 = i64::try_from(lim)
+                .map_err(|_| AppError::Validation("Import job list limit overflow".to_string()))?;
+            let rows = stmt.query_map(params![lim_i64], map_row)?;
+            for row in rows {
+                jobs.push(row?);
+            }
+        }
+        None => {
+            let rows = stmt.query_map([], map_row)?;
+            for row in rows {
+                jobs.push(row?);
+            }
+        }
+    }
+
+    Ok(jobs)
 }
 
 /// Inserts a track row in `tracks`.

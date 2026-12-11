@@ -1,4 +1,14 @@
 import { z } from "zod";
+import { MediaAssetSchema } from "./media";
+import { RankingClipSchema } from "./ranking";
+import {
+  RationalFpsSchema,
+  formatAspectLabel,
+  formatFpsLabel,
+  type RationalFps,
+} from "./time";
+
+export { RationalFpsSchema, formatAspectLabel, formatFpsLabel, type RationalFps };
 
 export const AppErrorPayloadSchema = z.object({
   code: z.string(),
@@ -8,13 +18,6 @@ export const AppErrorPayloadSchema = z.object({
 });
 
 export type AppErrorPayload = z.infer<typeof AppErrorPayloadSchema>;
-
-export const RationalFpsSchema = z.object({
-  num: z.number().int().positive(),
-  den: z.number().int().positive(),
-});
-
-export type RationalFps = z.infer<typeof RationalFpsSchema>;
 
 export const ProjectRegistryEntrySchema = z.object({
   id: z.string().min(1),
@@ -65,6 +68,8 @@ export const ProjectDetailsSchema = z.object({
   summary: ProjectRegistryEntrySchema,
   config: ProjectConfigSchema,
   ranking_config: RankingConfigSchema,
+  ranking_clips: z.array(RankingClipSchema).default([]),
+  media_assets: z.array(MediaAssetSchema).default([]),
   schema_version: z.number().int().positive(),
 });
 
@@ -123,13 +128,3 @@ export const PROJECT_CANVAS_PRESETS: readonly CanvasPreset[] = [
   { id: "horizontal", label: "Horizontal (YouTube)", aspect: "16:9", width: 1920, height: 1080 },
   { id: "square", label: "Square (Feed)", aspect: "1:1", width: 1080, height: 1080 },
 ];
-
-export function formatAspectLabel(width: number, height: number): string {
-  if (width === height) return "1:1";
-  if (width < height) return "9:16";
-  return "16:9";
-}
-
-export function formatFpsLabel(fps: RationalFps): string {
-  return fps.den === 1 ? `${fps.num} fps` : `${(fps.num / fps.den).toFixed(2)} fps`;
-}

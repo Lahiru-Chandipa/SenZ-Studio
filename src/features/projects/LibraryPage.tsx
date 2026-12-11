@@ -108,6 +108,9 @@ export function LibraryPage({ onOpenProjectWorkspace }: LibraryPageProps) {
   const createProject = useProjectStore((s) => s.createProject);
   const openProject = useProjectStore((s) => s.openProject);
   const closeProject = useProjectStore((s) => s.closeProject);
+  const refreshActiveProject = useProjectStore((s) => s.refreshActiveProject);
+  const clearError = useProjectStore((s) => s.clearError);
+  const clearNotice = useProjectStore((s) => s.clearNotice);
   const clearFeedback = useProjectStore((s) => s.clearFeedback);
 
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -126,6 +129,7 @@ export function LibraryPage({ onOpenProjectWorkspace }: LibraryPageProps) {
 
   const handleOpen = async (projectId: string) => {
     if (activeProject?.config.id === projectId) {
+      await refreshActiveProject();
       onOpenProjectWorkspace();
       return;
     }
@@ -179,7 +183,8 @@ export function LibraryPage({ onOpenProjectWorkspace }: LibraryPageProps) {
           <FeedbackBanner
             error={error}
             notice={notice}
-            onDismiss={clearFeedback}
+            onDismissError={clearError}
+            onDismissNotice={clearNotice}
             onRetry={() => void loadProjects()}
           />
 

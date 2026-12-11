@@ -72,7 +72,7 @@ SenZ Studio separates **interactive editorial state and live preview** from **du
 4. **Hybrid Project Storage & Media Outside SQLite:**
    - **Global Application DB (`app.db`):** Stores the project registry, recent projects list, and application-wide settings.
    - **Per-Project Structured Directory (`<ProjectDir>`):** Stores `project.db` (authoritative project editing state), `project.json` (lightweight metadata manifest), `assets/` (small project-owned assets such as custom overlay graphics/fonts), and `backups/` (SQLite hot-backup snapshots).
-   - **External Source Media:** Large source video, image, and audio files remain in their original user directories and are referenced by validated canonical path + content fingerprint (`file_size_bytes` + partial SHA-256)—never duplicated unnecessarily and never stored as BLOBs in SQLite.
+   - **External Source Media:** Large source video, image, and audio files remain in their original user directories and are referenced by validated canonical path + definitive full-file streaming SHA-256 content hash (`file_size_bytes` + `content_hash`)—never duplicated unnecessarily and never stored as BLOBs in SQLite.
    - **Derived Caches:** Regenerable thumbnails, waveform peak arrays, and proxy clips live under `~/Library/Caches/com.senzstudio.app/projects/<project_id>/` so project directories stay lean and backup-friendly.
 
 5. **Distribution-Independent Media Engine:**
@@ -107,20 +107,20 @@ SenZ-Studio/
 │   │   └── video-ranking/       # VideoRankingPage, RecentlyCreatedDrawer, ClipImportSection, RankingClipCard, Preview
 │   ├── styles/tokens.css        # Design tokens & Tailwind CSS v4 theme
 │   ├── stores/                  # Zustand stores (projectStore.ts; timeline/undo store planned for M3)
-│   └── lib/                     # ipc/ (typed Tauri wrappers), schemas/ (Zod DTOs); time/, composition/ (planned)
+│   └── lib/                     # ipc/ (typed Tauri wrappers: client, projects, media, ranking), schemas/ (Zod DTOs: time, project, media, ranking); composition/ (planned)
 └── src-tauri/                   # Rust Backend (Tauri 2)
     ├── Cargo.toml               # Rust crate manifest + [[test]] targets into ../tests/
     ├── tauri.conf.json          # Window, bundle & CSP configuration
     ├── capabilities/            # Tauri 2 least-privilege capability manifests
-    ├── migrations/              # Forward-only SQLite migrations (global/0001_*.sql, project/0001_*.sql)
+    ├── migrations/              # Forward-only SQLite migrations (global/0001_*.sql, project/0001_–0003_*.sql)
     └── src/
-        ├── main.rs / lib.rs     # App initialization, Tauri state (ProjectService), command registration & shutdown hooks
+        ├── main.rs / lib.rs     # App initialization, Tauri state (ProjectService, MediaMetadataService), command registration & shutdown hooks
         ├── error.rs             # Unified AppError serialized to IPC + rusqlite error mapping
-        ├── domain/              # Core Rust structs (project, ranking, media, timeline) & time validators
+        ├── domain/              # Core Rust structs (project, ranking properties, media, timeline) & time validators
         ├── db/                  # Non-blocking rusqlite managers (GlobalDb, ProjectDb, DatabaseManager), repos, migrations & backups
-        ├── services/            # Application services (ProjectService validation, slug safety & lifecycle orchestration)
-        ├── commands/            # Thin #[tauri::command] entrypoints (project.rs)
-        ├── media/               # (planned) import/ (provider registry, adapters, download mgr), ffprobe, caches
+        ├── services/            # Application services (ProjectService lifecycle + RankingService slot management & isolation)
+        ├── commands/            # Thin #[tauri::command] entrypoints (project.rs, media.rs, ranking.rs)
+        ├── media/               # format.rs, local_import.rs, binary_resolver.rs, ffprobe.rs, hash.rs & persistence.rs (Stages 1–3 active); HTTPS downloader (Stage 5 planned)
         └── render/              # (planned) RenderPlan compiler, SVG rasterizer, FFmpeg runner
 ```
 
@@ -176,8 +176,8 @@ SenZ Studio supports two first-class import workflows coordinated by a modular R
 
 #### Local-File Import Flow
 1. User clicks **Browse Files**, invoking a thin Rust IPC command backed by `tauri-plugin-dialog` (native macOS `NSOpenPanel`, keeping broad filesystem/dialog permissions out of the WebView) — or selects explicit paths validated in Rust.
-2. `MediaImportService` validates canonical paths, computes a fast file fingerprint (`file_size_bytes` + partial SHA-256 via `sha2`), and invokes `MediaMetadataService` (`ffprobe` via `tokio::process::Command`).
-3. Rust persists `media_assets` (`storage_mode = 'external'`, `source_type = 'local_file'`) in `project.db` without copying the source file and queues background thumbnail/waveform/proxy generation.
+2. `MediaImportService` validates canonical paths + magic-byte signatures, computes a definitive full-file streaming SHA-256 hash (`sha2` in bounded chunks off the UI thread, Stage 3), and invokes `MediaMetadataService` (`ffprobe` via `BinaryResolver` and `tokio::process::Command::args([...])`, Stage 2).
+3. Rust persists `media_assets` (`storage_mode = 'external'`, `source_type = 'local_file'`) in `project.db` without copying the source file (Stage 3) and queues background thumbnail/waveform/proxy generation.
 
 #### URL Import Flow
 1. User pastes a URL into the Video Ranking clip import section (client-side pure classifier provides immediate capability/security preview without making network calls) and clicks **Import** (`media_import_url(url)`).

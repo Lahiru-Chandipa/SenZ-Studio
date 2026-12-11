@@ -47,6 +47,36 @@ pub enum AppError {
     #[error("Filesystem I/O error: {0}")]
     Io(String),
 
+    #[error("File not found: {0}")]
+    FileNotFound(String),
+
+    #[error("Permission denied: {0}")]
+    PermissionDenied(String),
+
+    #[error("File exceeds maximum allowed size: {0}")]
+    FileTooLarge(String),
+
+    #[error("Unsupported media format: {0}")]
+    UnsupportedMediaFormat(String),
+
+    #[error("Invalid or corrupted media file: {0}")]
+    InvalidMediaFile(String),
+
+    #[error("Required media binary not found: {0}")]
+    BinaryNotFound(String),
+
+    #[error("Media metadata probing failed: {0}")]
+    MediaProbeFailed(String),
+
+    #[error("Media metadata probing timed out: {0}")]
+    MediaProbeTimeout(String),
+
+    #[error("File content hash mismatch: {0}")]
+    ContentHashMismatch(String),
+
+    #[error("Media import was cancelled: {0}")]
+    ImportCancelled(String),
+
     #[error("Serialization error: {0}")]
     Serialization(String),
 
@@ -81,13 +111,23 @@ impl AppError {
             Self::DbQueryFailed(_) => "DB_QUERY_FAILED",
             Self::BackupFailed(_) => "BACKUP_FAILED",
             Self::Io(_) => "IO_ERROR",
+            Self::FileNotFound(_) => "FILE_NOT_FOUND",
+            Self::PermissionDenied(_) => "PERMISSION_DENIED",
+            Self::FileTooLarge(_) => "FILE_TOO_LARGE",
+            Self::UnsupportedMediaFormat(_) => "UNSUPPORTED_MEDIA_FORMAT",
+            Self::InvalidMediaFile(_) => "INVALID_MEDIA_FILE",
+            Self::BinaryNotFound(_) => "BINARY_NOT_FOUND",
+            Self::MediaProbeFailed(_) => "MEDIA_PROBE_FAILED",
+            Self::MediaProbeTimeout(_) => "MEDIA_PROBE_TIMEOUT",
+            Self::ContentHashMismatch(_) => "CONTENT_HASH_MISMATCH",
+            Self::ImportCancelled(_) => "IMPORT_CANCELLED",
             Self::Serialization(_) => "SERIALIZATION_ERROR",
             Self::Concurrency(_) => "CONCURRENCY_ERROR",
         }
     }
 
     pub fn is_retryable(&self) -> bool {
-        matches!(self, Self::DbBusy(_))
+        matches!(self, Self::DbBusy(_) | Self::MediaProbeTimeout(_))
     }
 
     pub fn to_payload(&self) -> AppErrorPayload {

@@ -11,10 +11,17 @@ use senz_studio_lib::db::{DatabaseManager, GlobalDb, ProjectDb, global_repo, pro
 use senz_studio_lib::domain::project::{
     ImportJob, MediaAsset, ProjectConfig, ProjectRegistryEntry, RankingClip, TimelineItem, Track,
 };
+use senz_studio_lib::domain::ranking::{
+    ClipAnimationTransition, ClipPositionOffsets, ClipTitleStyle, RankNumberAppearance,
+    RankingClipProperties,
+};
 use senz_studio_lib::domain::time::RationalFps;
 use senz_studio_lib::error::AppError;
 use senz_studio_lib::services::project_service::{
     CreateProjectInput, ProjectService, SaveProjectDraftInput,
+};
+use senz_studio_lib::services::ranking_service::{
+    RankingService, ReorderRankingClipsInput, UpdateRankingClipInput,
 };
 use uuid::Uuid;
 
@@ -225,7 +232,7 @@ async fn project_db_initializes_structured_dir_ranking_records_and_persists_acro
     assert!(project_dir.join("project.json").is_file());
     assert!(project_dir.join("assets/imported").is_dir());
     assert!(project_dir.join("backups").is_dir());
-    assert_eq!(project_db.schema_version().await.expect("schema v1"), 1);
+    assert_eq!(project_db.schema_version().await.expect("schema v3"), 3);
 
     // Update ranking config & insert media asset + 2 ranking clips
     let mut ranking_cfg = project_db
@@ -304,7 +311,7 @@ async fn project_db_initializes_structured_dir_ranking_records_and_persists_acro
         .open_project(&project_dir)
         .await
         .expect("reopen project");
-    assert_eq!(reopened.schema_version().await.expect("version"), 1);
+    assert_eq!(reopened.schema_version().await.expect("version"), 3);
 
     let loaded_cfg = reopened
         .get_ranking_config(project_id.clone())
@@ -768,7 +775,8 @@ async fn project_service_creates_lists_opens_closes_and_persists_drafts_across_r
 
     assert_eq!(first.config.name, "Top 3 Weather Moments");
     assert_eq!(first.config.background_color, "#111317");
-    assert_eq!(first.schema_version, 1);
+    assert_eq!(first.schema_version, 3);
+    assert_eq!(first.ranking_clips.len(), 2);
     assert!(
         ws.path()
             .join("projects/top-3-weather-moments/project.db")
@@ -960,6 +968,490 @@ async fn project_service_rejects_invalid_names_duplicate_paths_and_unknown_ids()
         })
         .await;
     assert!(matches!(no_active_save, Err(AppError::NotFound(_))));
+
+    service.db_manager().shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn ranking_service_seeds_default_slots_idempotently_adds_reorders_and_deletes_safely() {
+    let ws = IsolatedDbWorkspace::new("ranking_slots_lifecycle");
+    let service = make_isolated_project_service(&ws).await;
+
+    let created = service
+        .create_project(CreateProjectInput {
+            name: "Rank Lifecycle".to_string(),
+            folder_slug: Some("rank-lifecycle".to_string()),
+            width: None,
+            height: None,
+            fps_num: None,
+            fps_den: None,
+            background_color: None,
+        })
+        .await
+        .expect("create project");
+
+    // 1. Two default slots seeded automatically (Rank 1 & Rank 2)
+    assert_eq!(created.ranking_clips.len(), 2);
+    assert_eq!(created.ranking_clips[0].rank_number, 1);
+    assert_eq!(created.ranking_clips[1].rank_number, 2);
+    let initial_ids: Vec<String> = created.ranking_clips.iter().map(|c| c.id.clone()).collect();
+
+    // 2. Repeated close & reopen MUST NOT duplicate default ranking slots
+    service.close_project().await.expect("close 1");
+    let reopen_1 = service
+        .open_project(&created.config.id)
+        .await
+        .expect("reopen 1");
+    assert_eq!(reopen_1.ranking_clips.len(), 2);
+    assert_eq!(
+        reopen_1
+            .ranking_clips
+            .iter()
+            .map(|c| c.id.clone())
+            .collect::<Vec<_>>(),
+        initial_ids
+    );
+    service.close_project().await.expect("close 2");
+    let reopen_2 = service
+        .open_project(&created.config.id)
+        .await
+        .expect("reopen 2");
+    assert_eq!(reopen_2.ranking_clips.len(), 2);
+
+    let active_db = service
+        .db_manager()
+        .active_project()
+        .await
+        .expect("active project db");
+
+    // 3. Add a 3rd slot
+    let after_add = RankingService::add_slot(&active_db)
+        .await
+        .expect("add 3rd slot");
+    assert_eq!(after_add.len(), 3);
+    assert_eq!(after_add[2].rank_number, 3);
+    assert_eq!(after_add[2].playback_order, 2);
+    let id1 = after_add[0].id.clone();
+    let id2 = after_add[1].id.clone();
+    let id3 = after_add[2].id.clone();
+
+    // 4. Reorder custom playback order only (update_rank_numbers = false)
+    let custom_order = RankingService::reorder_slots(
+        &active_db,
+        ReorderRankingClipsInput {
+            ordered_clip_ids: vec![id3.clone(), id1.clone(), id2.clone()],
+            update_rank_numbers: false,
+        },
+    )
+    .await
+    .expect("reorder playback order");
+    assert_eq!(custom_order[0].id, id1);
+    assert_eq!(custom_order[0].rank_number, 1);
+    assert_eq!(custom_order[0].playback_order, 1);
+    assert_eq!(custom_order[2].id, id3);
+    assert_eq!(custom_order[2].rank_number, 3);
+    assert_eq!(custom_order[2].playback_order, 0);
+
+    // 5. Reorder with update_rank_numbers = true renumbers ranks 1..=3
+    let renumbered = RankingService::reorder_slots(
+        &active_db,
+        ReorderRankingClipsInput {
+            ordered_clip_ids: vec![id3.clone(), id2.clone(), id1.clone()],
+            update_rank_numbers: true,
+        },
+    )
+    .await
+    .expect("reorder and renumber");
+    assert_eq!(renumbered[0].id, id3);
+    assert_eq!(renumbered[0].rank_number, 1);
+    assert_eq!(renumbered[1].id, id2);
+    assert_eq!(renumbered[1].rank_number, 2);
+    assert_eq!(renumbered[2].id, id1);
+    assert_eq!(renumbered[2].rank_number, 3);
+
+    // 6. Reject malformed reorder lists (duplicates, partial list, unknown ID)
+    assert!(matches!(
+        RankingService::reorder_slots(
+            &active_db,
+            ReorderRankingClipsInput {
+                ordered_clip_ids: vec![id1.clone(), id1.clone(), id2.clone()],
+                update_rank_numbers: false,
+            },
+        )
+        .await,
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        RankingService::reorder_slots(
+            &active_db,
+            ReorderRankingClipsInput {
+                ordered_clip_ids: vec![id1.clone(), id2.clone()],
+                update_rank_numbers: false,
+            },
+        )
+        .await,
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        RankingService::reorder_slots(
+            &active_db,
+            ReorderRankingClipsInput {
+                ordered_clip_ids: vec![id1.clone(), id2.clone(), "unknown-clip".to_string()],
+                update_rank_numbers: false,
+            },
+        )
+        .await,
+        Err(AppError::NotFound(_))
+    ));
+
+    // 7. Attach media asset to slot being deleted -> delete compacts ranks & preserves media_assets
+    let asset = sample_media_asset("asset-keep", "/tmp/keep-me.mp4");
+    active_db
+        .upsert_media_asset(asset.clone())
+        .await
+        .expect("insert asset");
+    RankingService::assign_media_to_slot(&active_db, &id2, Some(&asset.id))
+        .await
+        .expect("assign asset to middle slot");
+
+    let after_del_1 = RankingService::delete_slot(&active_db, &id2)
+        .await
+        .expect("delete middle slot");
+    assert_eq!(after_del_1.len(), 2);
+    assert_eq!(after_del_1[0].rank_number, 1);
+    assert_eq!(after_del_1[1].rank_number, 2);
+    assert!(
+        active_db
+            .get_media_asset(asset.id.clone())
+            .await
+            .expect("query asset")
+            .is_some(),
+        "Deleting a ranking slot must NOT delete the underlying media_assets record"
+    );
+
+    let after_del_2 = RankingService::delete_slot(&active_db, &id1)
+        .await
+        .expect("delete second-to-last slot");
+    assert_eq!(after_del_2.len(), 1);
+    assert_eq!(after_del_2[0].id, id3);
+    assert_eq!(after_del_2[0].rank_number, 1);
+
+    // 8. Refuses to delete the final remaining slot
+    assert!(matches!(
+        RankingService::delete_slot(&active_db, &id3).await,
+        Err(AppError::Validation(_))
+    ));
+
+    service.db_manager().shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn ranking_service_assigns_shared_asset_to_multiple_slots_with_independent_configs_and_survives_reopen()
+ {
+    let ws = IsolatedDbWorkspace::new("ranking_shared_asset_independent");
+    let service = make_isolated_project_service(&ws).await;
+
+    let created = service
+        .create_project(CreateProjectInput {
+            name: "Shared Media Independence".to_string(),
+            folder_slug: Some("shared-media".to_string()),
+            width: None,
+            height: None,
+            fps_num: None,
+            fps_den: None,
+            background_color: None,
+        })
+        .await
+        .expect("create project");
+
+    let slot_1_id = created.ranking_clips[0].id.clone();
+    let slot_2_id = created.ranking_clips[1].id.clone();
+    let active_db = service
+        .db_manager()
+        .active_project()
+        .await
+        .expect("active db");
+
+    // Seed one 7-second video asset and one still image asset
+    let video_asset = sample_media_asset("shared-vid-1", "/tmp/shared-video.mp4");
+    active_db
+        .upsert_media_asset(video_asset.clone())
+        .await
+        .expect("insert video asset");
+
+    let mut image_asset = sample_media_asset("img-2", "/tmp/slide.png");
+    image_asset.kind = "image".to_string();
+    image_asset.display_name = "slide.png".to_string();
+    image_asset.duration_us = None;
+    image_asset.has_audio = false;
+    active_db
+        .upsert_media_asset(image_asset.clone())
+        .await
+        .expect("insert image asset");
+
+    // 1. Assign the SAME video_asset to BOTH Rank 1 and Rank 2
+    let assigned_1 =
+        RankingService::assign_media_to_slot(&active_db, &slot_1_id, Some(&video_asset.id))
+            .await
+            .expect("assign video to rank 1");
+    let assigned_2 =
+        RankingService::assign_media_to_slot(&active_db, &slot_2_id, Some(&video_asset.id))
+            .await
+            .expect("assign same video to rank 2");
+    assert_eq!(assigned_1.end_us, 7_000_000);
+    assert_eq!(assigned_2.end_us, 7_000_000);
+
+    // 2. Edit Rank 1 and Rank 2 with completely independent trims, volume, titles, and properties
+    let props_1 = RankingClipProperties {
+        schema_version: 1,
+        position: ClipPositionOffsets {
+            top: 15,
+            right: 0,
+            left: -5,
+            bottom: 0,
+        },
+        number_appearance: RankNumberAppearance {
+            label_override: Some("TOP 1".to_string()),
+            color: "#EF4444".to_string(),
+            size_percent: 125,
+        },
+        title_style: ClipTitleStyle {
+            color: "#FFFFFF".to_string(),
+            font_size: 36,
+        },
+        animation_transition: ClipAnimationTransition {
+            enter_animation: "pop".to_string(),
+            transition_kind: "crossfade".to_string(),
+        },
+        voiceover_volume: 0.75,
+        sfx_gain: 0.5,
+    };
+    let props_2 = RankingClipProperties {
+        schema_version: 1,
+        position: ClipPositionOffsets {
+            top: -10,
+            right: 20,
+            left: 0,
+            bottom: 5,
+        },
+        number_appearance: RankNumberAppearance {
+            label_override: None,
+            color: "#3B82F6".to_string(),
+            size_percent: 90,
+        },
+        title_style: ClipTitleStyle {
+            color: "#E5E7EB".to_string(),
+            font_size: 24,
+        },
+        animation_transition: ClipAnimationTransition {
+            enter_animation: "fade".to_string(),
+            transition_kind: "slide_left".to_string(),
+        },
+        voiceover_volume: 1.25,
+        sfx_gain: 1.0,
+    };
+
+    RankingService::update_slot(
+        &active_db,
+        UpdateRankingClipInput {
+            clip_id: slot_1_id.clone(),
+            start_us: Some(250_000),
+            end_us: Some(2_750_000),
+            volume: Some(0.35),
+            title_text: Some("Opening Clip".to_string()),
+            properties: Some(props_1.clone()),
+        },
+    )
+    .await
+    .expect("update rank 1 independently");
+
+    RankingService::update_slot(
+        &active_db,
+        UpdateRankingClipInput {
+            clip_id: slot_2_id.clone(),
+            start_us: Some(3_000_000),
+            end_us: Some(6_500_000),
+            volume: Some(1.65),
+            title_text: Some("Climax Moment".to_string()),
+            properties: Some(props_2.clone()),
+        },
+    )
+    .await
+    .expect("update rank 2 independently");
+
+    // 3. Reject trim end_us exceeding source duration (7_000_000 us) or end_us < start_us
+    assert!(matches!(
+        RankingService::update_slot(
+            &active_db,
+            UpdateRankingClipInput {
+                clip_id: slot_1_id.clone(),
+                start_us: None,
+                end_us: Some(8_000_000),
+                volume: None,
+                title_text: None,
+                properties: None,
+            },
+        )
+        .await,
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        RankingService::update_slot(
+            &active_db,
+            UpdateRankingClipInput {
+                clip_id: slot_1_id.clone(),
+                start_us: Some(2_000_000),
+                end_us: Some(1_000_000),
+                volume: None,
+                title_text: None,
+                properties: None,
+            },
+        )
+        .await,
+        Err(AppError::Validation(_))
+    ));
+
+    // 4. Close and reopen project -> both slots restore completely independent settings
+    service.close_project().await.expect("close");
+    let reopened = service
+        .open_project(&created.config.id)
+        .await
+        .expect("reopen");
+    assert_eq!(reopened.ranking_clips.len(), 2);
+
+    let r1 = &reopened.ranking_clips[0];
+    let r2 = &reopened.ranking_clips[1];
+    assert_eq!(r1.media_asset_id.as_deref(), Some("shared-vid-1"));
+    assert_eq!(r1.start_us, 250_000);
+    assert_eq!(r1.end_us, 2_750_000);
+    assert!((r1.volume - 0.35).abs() < f64::EPSILON);
+    assert_eq!(r1.title_text, "Opening Clip");
+    assert_eq!(
+        RankingClipProperties::from_json_validated(&r1.properties_json).expect("r1 props"),
+        props_1
+    );
+
+    assert_eq!(r2.media_asset_id.as_deref(), Some("shared-vid-1"));
+    assert_eq!(r2.start_us, 3_000_000);
+    assert_eq!(r2.end_us, 6_500_000);
+    assert!((r2.volume - 1.65).abs() < f64::EPSILON);
+    assert_eq!(r2.title_text, "Climax Moment");
+    assert_eq!(
+        RankingClipProperties::from_json_validated(&r2.properties_json).expect("r2 props"),
+        props_2
+    );
+
+    // 5. Replace Rank 1 with image asset (defaults to 3_000_000 us), then clear Rank 1 (None)
+    //    -> media_assets stays intact AND Rank 2 remains untouched!
+    let reopened_db = service
+        .db_manager()
+        .active_project()
+        .await
+        .expect("reopened db");
+    let replaced =
+        RankingService::assign_media_to_slot(&reopened_db, &slot_1_id, Some(&image_asset.id))
+            .await
+            .expect("replace rank 1 with image");
+    assert_eq!(replaced.media_asset_id.as_deref(), Some("img-2"));
+    assert_eq!(replaced.end_us, 3_000_000);
+
+    let cleared = RankingService::assign_media_to_slot(&reopened_db, &slot_1_id, None)
+        .await
+        .expect("clear rank 1");
+    assert_eq!(cleared.media_asset_id, None);
+    assert_eq!(cleared.start_us, 0);
+    assert_eq!(cleared.end_us, 0);
+
+    assert!(
+        reopened_db
+            .get_media_asset(video_asset.id.clone())
+            .await
+            .expect("check video asset")
+            .is_some()
+    );
+    let r2_still = reopened_db
+        .get_ranking_clip(slot_2_id)
+        .await
+        .expect("query r2")
+        .expect("r2 exists");
+    assert_eq!(r2_still.media_asset_id.as_deref(), Some("shared-vid-1"));
+    assert_eq!(r2_still.start_us, 3_000_000);
+    assert_eq!(r2_still.title_text, "Climax Moment");
+
+    service.db_manager().shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn ranking_service_enforces_strict_project_isolation() {
+    let ws = IsolatedDbWorkspace::new("ranking_project_isolation");
+    let service = make_isolated_project_service(&ws).await;
+
+    let proj_a = service
+        .create_project(CreateProjectInput {
+            name: "Project Alpha".to_string(),
+            folder_slug: Some("project-alpha".to_string()),
+            width: None,
+            height: None,
+            fps_num: None,
+            fps_den: None,
+            background_color: None,
+        })
+        .await
+        .expect("create project A");
+    let proj_a_slot_id = proj_a.ranking_clips[0].id.clone();
+
+    let db_a = service
+        .db_manager()
+        .active_project()
+        .await
+        .expect("active db A");
+    let asset_a = sample_media_asset("asset-only-in-a", "/tmp/alpha.mp4");
+    db_a.upsert_media_asset(asset_a.clone())
+        .await
+        .expect("seed asset in A");
+
+    // Create Project B (becomes active)
+    let proj_b = service
+        .create_project(CreateProjectInput {
+            name: "Project Beta".to_string(),
+            folder_slug: Some("project-beta".to_string()),
+            width: None,
+            height: None,
+            fps_num: None,
+            fps_den: None,
+            background_color: None,
+        })
+        .await
+        .expect("create project B");
+    let proj_b_slot_id = proj_b.ranking_clips[0].id.clone();
+    let db_b = service
+        .db_manager()
+        .active_project()
+        .await
+        .expect("active db B");
+
+    // Attempting to assign Project A's media_asset_id to Project B's slot MUST fail with NotFound
+    let cross_asset_err =
+        RankingService::assign_media_to_slot(&db_b, &proj_b_slot_id, Some(&asset_a.id)).await;
+    assert!(matches!(cross_asset_err, Err(AppError::NotFound(_))));
+
+    // Attempting to update or delete Project A's slot ID while Project B is active MUST fail with NotFound
+    let cross_slot_update = RankingService::update_slot(
+        &db_b,
+        UpdateRankingClipInput {
+            clip_id: proj_a_slot_id.clone(),
+            start_us: None,
+            end_us: None,
+            volume: Some(0.5),
+            title_text: None,
+            properties: None,
+        },
+    )
+    .await;
+    assert!(matches!(cross_slot_update, Err(AppError::NotFound(_))));
+
+    let cross_slot_delete = RankingService::delete_slot(&db_b, &proj_a_slot_id).await;
+    assert!(matches!(cross_slot_delete, Err(AppError::NotFound(_))));
 
     service.db_manager().shutdown().await.expect("shutdown");
 }

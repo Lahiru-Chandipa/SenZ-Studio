@@ -3,9 +3,25 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use senz_studio_lib::db::GlobalDb;
+use senz_studio_lib::domain::ranking::{
+    ClipAnimationTransition, ClipPositionOffsets, ClipTitleStyle, RankNumberAppearance,
+    RankingClipProperties, default_ranking_clip_properties_json, validate_gain,
+};
 use senz_studio_lib::domain::time::{RationalFps, validate_non_negative_us, validate_positive_us};
 use senz_studio_lib::error::AppError;
+use senz_studio_lib::media::binary_resolver::BinaryResolver;
+use senz_studio_lib::media::ffprobe::{
+    parse_ffprobe_json, parse_rational_fps, parse_seconds_str_to_us,
+};
+use senz_studio_lib::media::format::{
+    MediaFormat, MediaKind, detect_signature_from_bytes, format_from_extension,
+    sanitize_display_name, validate_extension_and_signature,
+};
+use senz_studio_lib::media::hash::{
+    SHA256_CHUNK_SIZE_BYTES, compute_file_sha256, compute_file_sha256_blocking,
+};
 use senz_studio_lib::services::project_service::{derive_safe_slug, validate_project_name};
+use tokio_util::sync::CancellationToken;
 
 /// RAII temporary directory isolated under std::env::temp_dir() that removes
 /// itself on drop so backend tests never touch real user directories.
@@ -162,6 +178,463 @@ fn project_name_and_slug_validators_reject_unsafe_or_empty_inputs() {
     ));
     assert!(matches!(
         derive_safe_slug("Valid", Some(".hidden")),
+        Err(AppError::Validation(_))
+    ));
+}
+
+#[test]
+fn media_extension_and_signature_validator_accepts_all_supported_video_image_audio_formats() {
+    // Video headers
+    let mp4_header = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2";
+    assert_eq!(
+        validate_extension_and_signature("MP4", mp4_header).expect("valid mp4"),
+        MediaFormat::Mp4
+    );
+
+    let mov_header = b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  ";
+    assert_eq!(
+        validate_extension_and_signature("mov", mov_header).expect("valid mov"),
+        MediaFormat::Mov
+    );
+
+    let mkv_header = b"\x1A\x45\xDF\xA3\x9F\x42\x86\x81\x01\x42\x82\x88matroska";
+    assert_eq!(
+        validate_extension_and_signature("mkv", mkv_header).expect("valid mkv"),
+        MediaFormat::Mkv
+    );
+
+    let webm_header = b"\x1A\x45\xDF\xA3\x9F\x42\x86\x81\x01\x42\x82\x84webm";
+    assert_eq!(
+        validate_extension_and_signature("webm", webm_header).expect("valid webm"),
+        MediaFormat::Webm
+    );
+
+    // Image headers
+    let png_header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01";
+    assert_eq!(
+        validate_extension_and_signature("png", png_header).expect("valid png"),
+        MediaFormat::Png
+    );
+
+    let jpeg_header = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01";
+    assert_eq!(
+        validate_extension_and_signature("jpeg", jpeg_header).expect("valid jpeg"),
+        MediaFormat::Jpeg
+    );
+    assert_eq!(
+        validate_extension_and_signature("JPG", jpeg_header).expect("valid jpg alias"),
+        MediaFormat::Jpeg
+    );
+
+    let webp_header = b"RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00";
+    assert_eq!(
+        validate_extension_and_signature("webp", webp_header).expect("valid webp"),
+        MediaFormat::Webp
+    );
+
+    // Audio headers
+    let wav_header = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00";
+    assert_eq!(
+        validate_extension_and_signature("wav", wav_header).expect("valid wav"),
+        MediaFormat::Wav
+    );
+
+    let mp3_id3 = b"ID3\x03\x00\x00\x00\x00\x00\x10";
+    assert_eq!(
+        validate_extension_and_signature("mp3", mp3_id3).expect("valid mp3 id3"),
+        MediaFormat::Mp3
+    );
+
+    let mp3_raw_frame = b"\xFF\xFB\x90\x64\x00\x00\x00\x00";
+    assert_eq!(
+        validate_extension_and_signature("mp3", mp3_raw_frame).expect("valid mp3 raw frame"),
+        MediaFormat::Mp3
+    );
+
+    let aac_adts = b"\xFF\xF1\x50\x80\x02\x1F\xFC";
+    assert_eq!(
+        validate_extension_and_signature("aac", aac_adts).expect("valid aac adts"),
+        MediaFormat::Aac
+    );
+
+    let m4a_header = b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00M4A isom";
+    assert_eq!(
+        validate_extension_and_signature("m4a", m4a_header).expect("valid m4a"),
+        MediaFormat::M4a
+    );
+
+    let mut flac_header = vec![0_u8; 42];
+    flac_header[..4].copy_from_slice(b"fLaC");
+    flac_header[4] = 0x80; // last metadata block + STREAMINFO (type 0)
+    assert_eq!(
+        validate_extension_and_signature("flac", &flac_header).expect("valid flac"),
+        MediaFormat::Flac
+    );
+
+    assert_eq!(MediaFormat::Mp4.kind(), MediaKind::Video);
+    assert_eq!(MediaFormat::Png.kind(), MediaKind::Image);
+    assert_eq!(MediaFormat::Flac.kind(), MediaKind::Audio);
+}
+
+#[test]
+fn media_signature_validator_rejects_disguised_non_media_and_mismatched_extensions() {
+    // Unsupported extensions
+    assert!(matches!(
+        format_from_extension("exe"),
+        Err(AppError::UnsupportedMediaFormat(_))
+    ));
+    assert!(matches!(
+        format_from_extension("txt"),
+        Err(AppError::UnsupportedMediaFormat(_))
+    ));
+
+    // HTML page disguised as .mp4
+    let html_disguised = b"  <!DOCTYPE html><html><body>Not a video</body></html>";
+    assert!(matches!(
+        validate_extension_and_signature("mp4", html_disguised),
+        Err(AppError::InvalidMediaFile(_))
+    ));
+
+    // Mach-O executable disguised as .mov
+    let macho_disguised = b"\xCF\xFA\xED\xFE\x0C\x00\x00\x01\x00\x00\x00\x00";
+    assert!(matches!(
+        validate_extension_and_signature("mov", macho_disguised),
+        Err(AppError::InvalidMediaFile(_))
+    ));
+
+    // Real PNG bytes disguised with .mp4 extension (cross-kind mismatch)
+    let png_header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01";
+    assert!(matches!(
+        validate_extension_and_signature("mp4", png_header),
+        Err(AppError::InvalidMediaFile(_))
+    ));
+
+    // Truncated 2-byte file
+    assert!(matches!(
+        detect_signature_from_bytes(&[0xFF, 0xD8], None),
+        Err(AppError::InvalidMediaFile(_))
+    ));
+
+    // Filename display sanitization & new AppError codes
+    assert_eq!(
+        sanitize_display_name("../bad\nclip/name.mp4"),
+        "..badclipname.mp4"
+    );
+    assert_eq!(sanitize_display_name("   "), "untitled-media");
+    assert_eq!(
+        AppError::UnsupportedMediaFormat("x".into()).code(),
+        "UNSUPPORTED_MEDIA_FORMAT"
+    );
+    assert_eq!(
+        AppError::InvalidMediaFile("x".into()).code(),
+        "INVALID_MEDIA_FILE"
+    );
+    assert_eq!(AppError::FileTooLarge("x".into()).code(), "FILE_TOO_LARGE");
+    assert_eq!(AppError::FileNotFound("x".into()).code(), "FILE_NOT_FOUND");
+}
+
+#[test]
+fn ffprobe_duration_and_rational_fps_parsers_preserve_exact_integer_precision() {
+    assert_eq!(parse_seconds_str_to_us("0").expect("0s"), 0);
+    assert_eq!(parse_seconds_str_to_us("7.0").expect("7.0s"), 7_000_000);
+    assert_eq!(
+        parse_seconds_str_to_us("7.033333").expect("7.033333s"),
+        7_033_333
+    );
+    assert_eq!(
+        parse_seconds_str_to_us("1.0000005").expect("rounds half-up"),
+        1_000_001
+    );
+    assert!(matches!(
+        parse_seconds_str_to_us("-1.5"),
+        Err(AppError::MediaProbeFailed(_))
+    ));
+    assert!(matches!(
+        parse_seconds_str_to_us("N/A"),
+        Err(AppError::MediaProbeFailed(_))
+    ));
+
+    assert_eq!(
+        parse_rational_fps("30/1").expect("30fps"),
+        RationalFps { num: 30, den: 1 }
+    );
+    assert_eq!(
+        parse_rational_fps("30000/1001").expect("29.97fps"),
+        RationalFps {
+            num: 30_000,
+            den: 1_001
+        }
+    );
+    assert_eq!(
+        parse_rational_fps("60000/2000").expect("gcd reduced"),
+        RationalFps { num: 30, den: 1 }
+    );
+    assert!(matches!(
+        parse_rational_fps("0/0"),
+        Err(AppError::MediaProbeFailed(_))
+    ));
+    assert!(matches!(
+        parse_rational_fps("30/0"),
+        Err(AppError::MediaProbeFailed(_))
+    ));
+}
+
+#[test]
+fn ffprobe_json_parser_handles_video_image_audio_and_malformed_payloads() {
+    let video_json = r#"{
+        "streams": [
+            {
+                "codec_type": "video",
+                "codec_name": "h264",
+                "width": 1080,
+                "height": 1920,
+                "avg_frame_rate": "30000/1001",
+                "r_frame_rate": "30000/1001",
+                "duration": "7.500000"
+            },
+            {
+                "codec_type": "audio",
+                "codec_name": "aac",
+                "sample_rate": "48000",
+                "channels": 2
+            }
+        ],
+        "format": {
+            "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+            "duration": "7.500000",
+            "size": "4194304",
+            "bit_rate": "4473924"
+        }
+    }"#;
+    let video = parse_ffprobe_json(video_json, MediaKind::Video, 100).expect("parse video");
+    assert_eq!(video.width, Some(1080));
+    assert_eq!(video.height, Some(1920));
+    assert_eq!(video.duration_us, Some(7_500_000));
+    assert_eq!(
+        video.fps,
+        Some(RationalFps {
+            num: 30_000,
+            den: 1_001
+        })
+    );
+    assert_eq!(video.video_codec.as_deref(), Some("h264"));
+    assert!(video.has_audio);
+    assert_eq!(video.audio_codec.as_deref(), Some("aac"));
+    assert_eq!(video.audio_sample_rate, Some(48_000));
+    assert_eq!(video.audio_channels, Some(2));
+    assert_eq!(video.file_size_bytes, 4_194_304);
+
+    // Still image without duration or FPS must succeed cleanly
+    let image_json = r#"{
+        "streams": [
+            { "codec_type": "video", "codec_name": "png", "width": 1920, "height": 1080 }
+        ],
+        "format": { "format_name": "png_pipe", "size": "20480" }
+    }"#;
+    let image = parse_ffprobe_json(image_json, MediaKind::Image, 20480).expect("parse image");
+    assert_eq!(image.kind, MediaKind::Image);
+    assert_eq!(image.width, Some(1920));
+    assert_eq!(image.height, Some(1080));
+    assert_eq!(image.duration_us, None);
+    assert_eq!(image.fps, None);
+    assert_eq!(image.video_codec.as_deref(), Some("png"));
+    assert!(!image.has_audio);
+
+    // Audio with embedded attached_pic cover art must still parse as pure audio
+    let audio_json = r#"{
+        "streams": [
+            { "codec_type": "video", "codec_name": "mjpeg", "width": 500, "height": 500, "disposition": { "attached_pic": 1 } },
+            { "codec_type": "audio", "codec_name": "mp3", "sample_rate": "44100", "channels": 2, "duration": "12.250000" }
+        ],
+        "format": { "format_name": "mp3", "duration": "12.250000", "size": "196608" }
+    }"#;
+    let audio = parse_ffprobe_json(audio_json, MediaKind::Audio, 196608).expect("parse audio");
+    assert_eq!(audio.kind, MediaKind::Audio);
+    assert_eq!(audio.duration_us, Some(12_250_000));
+    assert_eq!(audio.audio_codec.as_deref(), Some("mp3"));
+    assert_eq!(audio.audio_sample_rate, Some(44_100));
+    assert_eq!(audio.audio_channels, Some(2));
+    assert_eq!(audio.width, None);
+    assert_eq!(audio.height, None);
+
+    // Malformed & empty payloads rejected cleanly
+    assert!(matches!(
+        parse_ffprobe_json("{not json", MediaKind::Video, 100),
+        Err(AppError::MediaProbeFailed(_))
+    ));
+    assert!(matches!(
+        parse_ffprobe_json("", MediaKind::Video, 100),
+        Err(AppError::MediaProbeFailed(_))
+    ));
+}
+
+#[tokio::test]
+async fn binary_resolver_rejects_invalid_override_and_maps_probe_error_codes() {
+    let resolver =
+        BinaryResolver::with_overrides(Some(PathBuf::from("/nonexistent/bin/ffprobe")), None);
+    let err = resolver.resolve_ffprobe().await;
+    assert!(matches!(err, Err(AppError::BinaryNotFound(_))));
+
+    let timeout_err = AppError::MediaProbeTimeout("timed out".into());
+    assert_eq!(timeout_err.code(), "MEDIA_PROBE_TIMEOUT");
+    assert!(timeout_err.is_retryable());
+
+    let probe_err = AppError::MediaProbeFailed("bad stream".into());
+    assert_eq!(probe_err.code(), "MEDIA_PROBE_FAILED");
+    assert!(!probe_err.is_retryable());
+}
+
+#[tokio::test]
+async fn full_file_streaming_sha256_handles_empty_large_tail_changes_and_cancellation() {
+    let temp = TempTestDir::new("sha256_unit");
+
+    // 1. Empty file matches standard NIST SHA-256("")
+    let empty_path = temp.path().join("empty.bin");
+    fs::write(&empty_path, b"").expect("write empty file");
+    let empty_hash = compute_file_sha256(empty_path, None)
+        .await
+        .expect("hash empty file");
+    assert_eq!(
+        empty_hash,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+
+    // 2. Known "abc" vector matches standard NIST SHA-256("abc")
+    let abc_path = temp.path().join("abc.bin");
+    fs::write(&abc_path, b"abc").expect("write abc file");
+    let abc_hash = compute_file_sha256(abc_path, None)
+        .await
+        .expect("hash abc file");
+    assert_eq!(
+        abc_hash,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+
+    // 3. Large multi-chunk file (> 4 * 64 KiB): changing 1 byte at the very end MUST change the hash
+    let large_len = SHA256_CHUNK_SIZE_BYTES * 5 + 123;
+    let mut bytes_a = vec![0x42_u8; large_len];
+    let large_a = temp.path().join("large_a.bin");
+    fs::write(&large_a, &bytes_a).expect("write large_a");
+
+    let last_idx = bytes_a.len() - 1;
+    bytes_a[last_idx] = 0x43;
+    let large_b = temp.path().join("large_b.bin");
+    fs::write(&large_b, &bytes_a).expect("write large_b");
+
+    let hash_a = compute_file_sha256(large_a.clone(), None)
+        .await
+        .expect("hash large_a");
+    let hash_b = compute_file_sha256(large_b, None)
+        .await
+        .expect("hash large_b");
+    assert_eq!(hash_a.len(), 64);
+    assert_ne!(
+        hash_a, hash_b,
+        "Full-file SHA-256 must detect single-byte differences near the end of multi-chunk files"
+    );
+
+    // 4. Pre-cancelled token aborts cleanly with ImportCancelled
+    let token = CancellationToken::new();
+    token.cancel();
+    let cancel_err = compute_file_sha256_blocking(&large_a, Some(&token));
+    assert!(matches!(cancel_err, Err(AppError::ImportCancelled(_))));
+
+    // 5. Missing file returns FileNotFound & new error codes match contract
+    let missing_err = compute_file_sha256(temp.path().join("missing.bin"), None).await;
+    assert!(matches!(missing_err, Err(AppError::FileNotFound(_))));
+    assert_eq!(
+        AppError::ContentHashMismatch("x".into()).code(),
+        "CONTENT_HASH_MISMATCH"
+    );
+    assert_eq!(
+        AppError::ImportCancelled("x".into()).code(),
+        "IMPORT_CANCELLED"
+    );
+}
+
+#[test]
+fn ranking_clip_properties_validation_enforces_schema_and_bounds() {
+    // 1. Default JSON round-trips cleanly and matches struct default
+    let default_json = default_ranking_clip_properties_json();
+    let parsed_default =
+        RankingClipProperties::from_json_validated(&default_json).expect("valid default json");
+    assert_eq!(parsed_default, RankingClipProperties::default());
+
+    let serialized = parsed_default
+        .to_validated_json()
+        .expect("serialize validated default");
+    let roundtrip =
+        RankingClipProperties::from_json_validated(&serialized).expect("roundtrip default");
+    assert_eq!(roundtrip, parsed_default);
+
+    // 2. Unsupported schemaVersion rejected
+    let bad_schema = RankingClipProperties {
+        schema_version: 99,
+        ..Default::default()
+    };
+    assert!(matches!(
+        bad_schema.validate(),
+        Err(AppError::Validation(_))
+    ));
+
+    // 3. Out-of-range position offset rejected
+    let bad_pos = RankingClipProperties {
+        position: ClipPositionOffsets {
+            top: 101,
+            right: 0,
+            left: 0,
+            bottom: 0,
+        },
+        ..Default::default()
+    };
+    assert!(matches!(bad_pos.validate(), Err(AppError::Validation(_))));
+
+    // 4. Invalid hex colors, badge size, title size, and presets rejected
+    let bad_badge = RankingClipProperties {
+        number_appearance: RankNumberAppearance {
+            label_override: Some("Top\n1".to_string()),
+            color: "#F59E0B".to_string(),
+            size_percent: 100,
+        },
+        ..Default::default()
+    };
+    assert!(matches!(bad_badge.validate(), Err(AppError::Validation(_))));
+
+    let bad_color = RankingClipProperties {
+        title_style: ClipTitleStyle {
+            color: "red".to_string(),
+            font_size: 28,
+        },
+        ..Default::default()
+    };
+    assert!(matches!(bad_color.validate(), Err(AppError::Validation(_))));
+
+    let bad_anim = RankingClipProperties {
+        animation_transition: ClipAnimationTransition {
+            enter_animation: "explode_3d".to_string(),
+            transition_kind: "none".to_string(),
+        },
+        ..Default::default()
+    };
+    assert!(matches!(bad_anim.validate(), Err(AppError::Validation(_))));
+
+    // 5. Gain validator enforces finite [0.0, 2.0]
+    assert_eq!(validate_gain("volume", 0.0).expect("min gain"), 0.0);
+    assert_eq!(validate_gain("volume", 2.0).expect("max gain"), 2.0);
+    assert!(matches!(
+        validate_gain("volume", -0.01),
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        validate_gain("volume", 2.01),
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        validate_gain("volume", f64::NAN),
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        validate_gain("volume", f64::INFINITY),
         Err(AppError::Validation(_))
     ));
 }

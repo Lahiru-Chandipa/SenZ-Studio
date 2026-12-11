@@ -22,11 +22,23 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[Migration {
 }];
 
 /// Per-project `project.db` embedded migrations.
-pub const PROJECT_MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "0001_project_init",
-    sql: include_str!("../../migrations/project/0001_project_init.sql"),
-}];
+pub const PROJECT_MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "0001_project_init",
+        sql: include_str!("../../migrations/project/0001_project_init.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "0002_media_content_hash_index",
+        sql: include_str!("../../migrations/project/0002_media_content_hash_index.sql"),
+    },
+    Migration {
+        version: 3,
+        name: "0003_ranking_clips_indexes",
+        sql: include_str!("../../migrations/project/0003_ranking_clips_indexes.sql"),
+    },
+];
 
 const CREATE_SCHEMA_MIGRATIONS_SQL: &str = "
 CREATE TABLE IF NOT EXISTS schema_migrations (

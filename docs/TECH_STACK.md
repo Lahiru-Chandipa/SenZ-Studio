@@ -60,12 +60,12 @@ To preserve SenZ Studio's local-first, zero-infrastructure guarantee, the follow
 - `tokio` (`1`, `rt-multi-thread`, `sync`, `macros`, `fs`, `io-util`, `net`, `process`, `time`) — Non-blocking `spawn_blocking` isolation for SQLite plus async file I/O, DNS/network, `ffprobe` subprocesses, and timeouts for Milestone 2
 - `uuid` (`1`, `v4`, `serde`) — Stable UUID identifiers
 - `chrono` (`0.4`, `clock`, `std`, `serde`) — ISO-8601 UTC audit timestamps
-- *Configured in `Cargo.toml` for Milestone 2, Step 1 (pending `cargo fetch` for new crates):*
-  - `tauri-plugin-dialog` (`2`) — Native macOS `NSOpenPanel` file selection owned by Rust commands (avoids exposing broad dialog/fs plugin permissions to the WebView)
+- `tauri-plugin-dialog` (`2`) — Native macOS `NSOpenPanel` file selection owned by Rust commands (avoids exposing broad dialog/fs plugin permissions to the WebView)
+- `sha2` (`0.11`) — Definitive full-file streaming SHA-256 content hashing (64 KiB chunks inside `spawn_blocking`) for duplicate detection and relinking
+- `tokio-util` (`0.7`) — `CancellationToken` for cancellable hashing and Stage 4 media downloads
+- *Configured in `Cargo.toml` for Milestone 2, Stage 4 (fetched & compiled, wired in Stage 4):*
   - `reqwest` (`0.13`, `default-features = false`, `features = ["rustls", "stream"]`) — Streaming HTTPS client with pure-Rust `rustls` TLS (macOS platform certificate verification) and manual redirect/IP-pinning control
   - `url` (`2`) — Strict RFC 3986 URL parsing and query-parameter redaction
-  - `sha2` (`0.11`) — Fast partial/streaming SHA-256 content fingerprinting for duplicate detection and relinking
-  - `tokio-util` (`0.7`) — `CancellationToken` for cancellable media downloads
   - `futures-util` (`0.3`) — Async `StreamExt` byte-stream consumption without buffering files in RAM
 
 ### Planned Libraries (Not Yet Added)

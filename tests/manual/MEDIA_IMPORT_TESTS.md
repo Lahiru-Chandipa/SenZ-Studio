@@ -1,8 +1,8 @@
 # Media Import Test Specification (URL + Local Files) — SenZ Studio
 
 **Status:**
-- **Current (Milestone 1 Step 2):** Pure client-side URL syntax/capability classification UI (`mediaImportTypes.ts` + `ClipImportSection.tsx`) is implemented and unit-tested (`tests/unit/frontend/mediaImportTypes.test.ts`). **No backend downloader or local file importer exists yet.**
-- **Upcoming (Milestone 2):** Full Rust `MediaImportService`, `ProviderRegistry`, `DirectMediaUrlAdapter`, `MediaDownloadManager`, `MediaMetadataService` (`ffprobe`), and `project.db` (`media_assets` + `import_jobs`) persistence.
+- **Current (Milestone 2, Stages 1–3):** Pure client-side URL classification (`mediaImportTypes.ts`), native macOS local file picker + magic-byte validation (`media/format.rs`, `media/local_import.rs`), distribution-independent `BinaryResolver` + non-blocking local `ffprobe` extraction (`media/binary_resolver.rs`, `media/ffprobe.rs`), AND definitive full-file streaming SHA-256 + `project.db` persistence/deduplication/missing-media detection/relinking (`media/hash.rs`, `media/persistence.rs`, `ProjectMediaStrip.tsx`) are implemented and tested.
+- **Upcoming (Milestone 2, Stages 4–6):** Direct HTTPS `MediaDownloadManager` with SSRF IP pinning & cancellation (Stage 4), full URL progress/cancel UI integration (Stage 5), and Video Ranking slot DB persistence (`ranking_clips`, Stage 6).
 
 > **Network Test Separation Rule:** Standard unit and CI integration tests (`pnpm test`, `cargo test`) **must never** hit live external internet servers. Backend download tests in Milestone 2 must run against an ephemeral local mock HTTP test server (`127.0.0.1` explicitly allowed only inside an injectable test-only resolver harness, never weakening production SSRF guards). Live-internet manual smoke checks below are explicitly isolated to manual QA only.
 

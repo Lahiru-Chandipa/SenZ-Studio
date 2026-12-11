@@ -5,9 +5,13 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::{DatabaseManager, ProjectDb};
-use crate::domain::project::{ProjectConfig, ProjectRegistryEntry, RankingConfig};
+use crate::domain::project::{
+    MediaAsset, ProjectConfig, ProjectRegistryEntry, RankingClip, RankingConfig,
+};
 use crate::domain::time::RationalFps;
 use crate::error::{AppError, AppResult};
+use crate::media::persistence::verify_and_list_project_media;
+use crate::services::RankingService;
 
 const DEFAULT_WIDTH: i64 = 1080;
 const DEFAULT_HEIGHT: i64 = 1920;
@@ -44,11 +48,13 @@ pub struct SaveProjectDraftInput {
 }
 
 /// Complete project metadata returned across IPC on create, open, get, and save.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectDetails {
     pub summary: ProjectRegistryEntry,
     pub config: ProjectConfig,
     pub ranking_config: RankingConfig,
+    pub ranking_clips: Vec<RankingClip>,
+    pub media_assets: Vec<MediaAsset>,
     pub schema_version: i64,
 }
 
@@ -320,12 +326,17 @@ impl ProjectService {
                     project_db.db_path().display()
                 ))
             })?;
+        let ranking_clips =
+            RankingService::ensure_and_list_slots(project_db, &ranking_config.id).await?;
+        let media_assets = verify_and_list_project_media(project_db).await?;
         let schema_version = project_db.schema_version().await?;
 
         Ok(ProjectDetails {
             summary,
             config,
             ranking_config,
+            ranking_clips,
+            media_assets,
             schema_version,
         })
     }
