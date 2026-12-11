@@ -100,6 +100,23 @@ pub fn get_project_by_id(conn: &Connection, id: &str) -> AppResult<Option<Projec
     Ok(entry)
 }
 
+/// Fetches a registered project by canonical project directory path.
+pub fn get_project_by_dir(
+    conn: &Connection,
+    project_dir: &str,
+) -> AppResult<Option<ProjectRegistryEntry>> {
+    let entry = conn
+        .query_row(
+            "SELECT id, name, project_dir, width, height, fps_num, fps_den,
+                    duration_us, preview_thumb_path, last_opened_at, created_at, updated_at
+             FROM project_registry WHERE project_dir = ?1;",
+            params![project_dir],
+            map_registry_row,
+        )
+        .optional()?;
+    Ok(entry)
+}
+
 /// Updates `last_opened_at` and `updated_at` for a registered project.
 pub fn touch_project_last_opened(conn: &Connection, id: &str, opened_at: &str) -> AppResult<()> {
     let affected = conn.execute(

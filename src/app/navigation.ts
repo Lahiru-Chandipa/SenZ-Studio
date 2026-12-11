@@ -90,10 +90,8 @@ export const NAV_ITEMS: readonly NavItemDefinition[] = [
     section: "main",
     order: 20,
     icon: FolderOpen,
-    available: false,
-    shortDescription: "Browse local projects, saved drafts, and imported media assets.",
-    comingSoonDescription:
-      "The local Project & Media Library will manage your hybrid SQLite project registry, saved drafts, and external media links.",
+    available: true,
+    shortDescription: "Create, open, and manage local SenZ Studio projects and saved drafts.",
   },
   {
     id: "video-ranking",

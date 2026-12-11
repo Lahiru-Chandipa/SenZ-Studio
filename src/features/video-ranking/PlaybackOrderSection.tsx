@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { Check, GripVertical, Info, ListOrdered, Shuffle } from "lucide-react";
 import { ToggleSwitch } from "../../components/ui/ToggleSwitch";
 
@@ -7,9 +6,21 @@ const PLACEHOLDER_ORDER_ROWS = [
   { position: 2, label: "#1 — Clip slot 1 (awaiting import)" },
 ] as const;
 
-export function PlaybackOrderSection() {
-  const [customOrderEnabled, setCustomOrderEnabled] = useState(true);
+interface PlaybackOrderSectionProps {
+  customPlaybackOrder: boolean;
+  playbackMode: "manual" | "shuffle";
+  disabled?: boolean;
+  onCustomPlaybackOrderChange: (next: boolean) => void;
+  onPlaybackModeChange: (next: "manual" | "shuffle") => void;
+}
 
+export function PlaybackOrderSection({
+  customPlaybackOrder,
+  playbackMode,
+  disabled = false,
+  onCustomPlaybackOrderChange,
+  onPlaybackModeChange,
+}: PlaybackOrderSectionProps) {
   return (
     <section
       aria-label="Playback Order"
@@ -33,30 +44,47 @@ export function PlaybackOrderSection() {
             Custom Playback Order
           </span>
           <ToggleSwitch
-            checked={customOrderEnabled}
-            onChange={setCustomOrderEnabled}
-            ariaLabel="Toggle Custom Playback Order layout"
+            checked={customPlaybackOrder}
+            disabled={disabled}
+            onChange={onCustomPlaybackOrderChange}
+            ariaLabel="Toggle Custom Playback Order"
           />
         </div>
       </div>
 
       {/* Expanded Playback Order controls matching Screenshot 4 */}
-      {customOrderEnabled ? (
+      {customPlaybackOrder ? (
         <div className="mt-3.5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled
-                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--accent-primary)] px-3.5 text-[11.5px] font-semibold text-white cursor-not-allowed"
+                disabled={disabled}
+                aria-pressed={playbackMode === "manual"}
+                onClick={() => onPlaybackModeChange("manual")}
+                className={[
+                  "inline-flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[11.5px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]",
+                  playbackMode === "manual"
+                    ? "bg-[var(--accent-primary)] font-semibold text-white"
+                    : "border border-[var(--border-subtle)] bg-[var(--bg-input)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                  disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
+                ].join(" ")}
               >
                 <ListOrdered className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
                 <span>Manual</span>
               </button>
               <button
                 type="button"
-                disabled
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3.5 text-[11.5px] font-medium text-[var(--text-secondary)] cursor-not-allowed opacity-75"
+                disabled={disabled}
+                aria-pressed={playbackMode === "shuffle"}
+                onClick={() => onPlaybackModeChange("shuffle")}
+                className={[
+                  "inline-flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[11.5px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]",
+                  playbackMode === "shuffle"
+                    ? "bg-[var(--accent-primary)] font-semibold text-white"
+                    : "border border-[var(--border-subtle)] bg-[var(--bg-input)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                  disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
+                ].join(" ")}
               >
                 <Shuffle className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
                 <span>Shuffle</span>
@@ -66,6 +94,7 @@ export function PlaybackOrderSection() {
             <button
               type="button"
               disabled
+              title="Syncing clip order activates once clips are imported"
               className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 text-[11.5px] font-medium text-[var(--accent-primary-bright)] cursor-not-allowed opacity-80"
             >
               <ListOrdered className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />

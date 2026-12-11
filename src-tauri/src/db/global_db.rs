@@ -128,6 +128,14 @@ impl GlobalDb {
             .await
     }
 
+    pub async fn get_project_by_dir(
+        &self,
+        project_dir: String,
+    ) -> AppResult<Option<ProjectRegistryEntry>> {
+        self.with_conn(move |conn| global_repo::get_project_by_dir(conn, &project_dir))
+            .await
+    }
+
     pub async fn touch_project_last_opened(&self, id: String, opened_at: String) -> AppResult<()> {
         self.with_write_tx(move |tx| global_repo::touch_project_last_opened(tx, &id, &opened_at))
             .await

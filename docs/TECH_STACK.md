@@ -39,10 +39,12 @@ To preserve SenZ Studio's local-first, zero-infrastructure guarantee, the follow
 
 ## 3. Key Supporting Libraries (Installed vs. Planned)
 
-### Currently Installed (Milestone 1, Steps 1–2)
+### Currently Installed (Milestone 1, Steps 1–4)
 #### Frontend (`package.json` via `pnpm 12.3.4`)
 - `react` (`19.3.1`), `react-dom` (`19.3.1`)
 - `lucide-react` (`1.89.0`) — Uniform 1.5px–1.7px stroke iconography across sidebar, dashboard, and workspace UI
+- `zod` (`4.6.7`) — Runtime validation for IPC payloads, project forms, and error contracts
+- `zustand` (`5.1.0`) — Selector-based React application state (`useProjectStore`)
 - `@tauri-apps/api` (`2.13.0`), `@tauri-apps/cli` (`2.13.0`)
 - `vite` (`8.4.2`), `@vitejs/plugin-react` (`6.3.1`)
 - `typescript` (`7.0.2`), `@types/react` (`19.3.3`), `@types/react-dom` (`19.3.0`)
@@ -55,19 +57,23 @@ To preserve SenZ Studio's local-first, zero-infrastructure guarantee, the follow
 - `serde` (`1.0` with `derive`), `serde_json` (`1.0`)
 - `rusqlite` (`0.32.1`, `features = ["bundled", "backup"]`) — Embedded SQLite 3 with deterministic bundled engine and online backup API
 - `thiserror` (`2`) — Structured `AppError` definitions
-- `tokio` (`1`, `rt-multi-thread`, `sync`, `macros`) — Non-blocking `spawn_blocking` isolation for SQLite and future media/render workers
+- `tokio` (`1`, `rt-multi-thread`, `sync`, `macros`, `fs`, `io-util`, `net`, `process`, `time`) — Non-blocking `spawn_blocking` isolation for SQLite plus async file I/O, DNS/network, `ffprobe` subprocesses, and timeouts for Milestone 2
 - `uuid` (`1`, `v4`, `serde`) — Stable UUID identifiers
 - `chrono` (`0.4`, `clock`, `std`, `serde`) — ISO-8601 UTC audit timestamps
+- *Configured in `Cargo.toml` for Milestone 2, Step 1 (pending `cargo fetch` for new crates):*
+  - `tauri-plugin-dialog` (`2`) — Native macOS `NSOpenPanel` file selection owned by Rust commands (avoids exposing broad dialog/fs plugin permissions to the WebView)
+  - `reqwest` (`0.13`, `default-features = false`, `features = ["rustls", "stream"]`) — Streaming HTTPS client with pure-Rust `rustls` TLS (macOS platform certificate verification) and manual redirect/IP-pinning control
+  - `url` (`2`) — Strict RFC 3986 URL parsing and query-parameter redaction
+  - `sha2` (`0.11`) — Fast partial/streaming SHA-256 content fingerprinting for duplicate detection and relinking
+  - `tokio-util` (`0.7`) — `CancellationToken` for cancellable media downloads
+  - `futures-util` (`0.3`) — Async `StreamExt` byte-stream consumption without buffering files in RAM
 
 ### Planned Libraries (Not Yet Added)
 #### Frontend (`pnpm`)
-- `zustand`, `zod` (Milestone 1 Step 4)
-- `@tauri-apps/plugin-dialog`, `@tauri-apps/plugin-fs` (Milestone 1 Step 4 / Milestone 2)
+- `@tauri-apps/plugin-fs` *(deferred — only add if future WebView asset workflows require it; Milestone 2 local file selection stays behind a scoped Rust `tauri-plugin-dialog` command)*
 
 #### Backend (`Cargo.toml`)
-- `tauri-plugin-dialog`, `tauri-plugin-fs`
-- `sha2` — Fast partial content hashing for media asset fingerprinting and relinking
-- *Proposed for Milestone 2 URL Download Manager (not yet installed; pending approval):* `reqwest` (streaming TLS HTTPS client with custom redirect & DNS resolver policy), `url` (strict URL parsing), `tokio-util` (`CancellationToken` for cancellable URL imports).
+- `tauri-plugin-fs` *(deferred until needed for scoped asset workflows)*
 - *Overlay Rasterization Candidate (to evaluate in Milestone 5):* Pure-Rust SVG rasterizer (`resvg` / `usvg`) vs. alternative rasterization strategy—not locked until empirical parity & throughput testing.
 
 ---

@@ -2,8 +2,8 @@
 
 **SenZ Studio** is a professional, local-first, offline-capable macOS desktop video editor purpose-built for creating **ranking-style videos**, designed on a modular NLE architecture that scales into a general-purpose desktop video editor.
 
-> **Project Status:** **Milestone 1, Step 3 — Hybrid SQLite Database Foundation Complete.**  
-> The Tauri 2 + React + Vite + TypeScript + Tailwind CSS desktop shell, unified `tests/` suite, and non-blocking `rusqlite` (`bundled`) hybrid SQLite layer (`app.db` + per-project `<ProjectDir>/project.db`, migrations, repositories, and online backups) are implemented and verified. Typed IPC commands, Project Hub UI wiring, media import, timeline editing, and FFmpeg rendering are next; see [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Project Status:** **Milestone 1 Complete — App Shell, Hybrid SQLite Foundation, Typed IPC & Project Hub Integration Verified.**  
+> The Tauri 2 + React + Vite + TypeScript + Tailwind CSS desktop shell, unified `tests/` suite, non-blocking `rusqlite` (`bundled`) hybrid SQLite layer (`app.db` + per-project `<ProjectDir>/project.db`), typed Tauri IPC commands (`create_project`, `list_projects`, `open_project`, `close_project`, `get_project_details`, `save_project_draft`), Zod/Zustand frontend contracts, `Library` Project Hub, and Video Ranking draft persistence (`Recently Created` & `Save as Draft`) are implemented and verified. Dual media import (URL + Local), timeline editing, and FFmpeg rendering are next; see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ---
 
@@ -50,8 +50,10 @@ SenZ-Studio/
 ├── src/                        # React + TypeScript frontend
 │   ├── main.tsx                # React 19 mount entry point
 │   ├── app/                    # App, AppShell, collapsible Sidebar, data-driven navigation.ts
-│   ├── components/ui/          # Button, Badge, Card, PageHeader, ToggleSwitch, SliderBar
-│   ├── features/               # Home Creative Tools grid, Coming Soon view, Video Ranking editor
+│   ├── components/ui/          # Button, Badge, Card, PageHeader, ToggleSwitch, SliderBar, FeedbackBanner
+│   ├── features/               # Home Creative Tools grid, Library Project Hub, Coming Soon, Video Ranking editor
+│   ├── lib/                    # Typed Tauri IPC client (ipc/) & Zod runtime schemas (schemas/)
+│   ├── stores/                 # Zustand shared application stores (projectStore.ts)
 │   └── styles/tokens.css       # Deep midnight creative-editor tokens & Tailwind v4 theme
 ├── tests/                      # Unified frontend, backend, integration, fixture & manual test suite
 │   ├── unit/                   # Frontend (Vitest) & backend (Cargo) unit tests
@@ -64,7 +66,7 @@ SenZ-Studio/
     ├── tauri.conf.json         # Tauri window, bundle & CSP configuration
     ├── capabilities/           # Scoped Tauri 2 capability manifests
     ├── migrations/             # Forward-only SQLite migrations (global/ and project/)
-    └── src/                    # Rust entry points, error.rs, domain/ & hybrid db/ layer
+    └── src/                    # Rust entry points, error.rs, domain/, db/, services/ & commands/
 ```
 
 ### Active Development & Test Commands

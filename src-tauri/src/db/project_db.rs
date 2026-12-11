@@ -201,6 +201,24 @@ impl ProjectDb {
         .await
     }
 
+    /// Atomically updates both `project_config` and `ranking_configs` in a single
+    /// `BEGIN IMMEDIATE` transaction and refreshes `project.json`.
+    pub async fn save_project_and_ranking_config(
+        &self,
+        config: ProjectConfig,
+        ranking: RankingConfig,
+    ) -> AppResult<()> {
+        let project_dir = self.project_dir.clone();
+        self.with_write_tx(move |tx| {
+            project_repo::upsert_project_config(tx, &config)?;
+            project_repo::upsert_ranking_config(tx, &ranking)?;
+            let version = current_schema_version(tx)?;
+            write_project_manifest(&project_dir, &config, version)?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn get_ranking_config(&self, project_id: String) -> AppResult<Option<RankingConfig>> {
         self.with_conn(move |conn| project_repo::get_ranking_config(conn, &project_id))
             .await

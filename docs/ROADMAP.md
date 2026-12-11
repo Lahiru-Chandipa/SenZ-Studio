@@ -10,7 +10,7 @@
 
 ---
 
-## Milestone 1: App Shell, Toolchain & Hybrid Project Hub *(In Progress)*
+## Milestone 1: App Shell, Toolchain & Hybrid Project Hub *(Completed)*
 **Goal:** Runnable Tauri 2 + React + Vite + Tailwind + Rust + Hybrid SQLite skeleton with Project creation, opening, closing, and backups.
 
 ### Step 1: Initial Application Scaffolding *(Completed)*
@@ -32,12 +32,13 @@
 - Implemented non-blocking (`tokio::task::spawn_blocking`) `GlobalDb` (`app.db` + `migrations/global/0001_global_init.sql`), `ProjectDb` (`<ProjectDir>/project.db` + `migrations/project/0001_project_init.sql` including `ranking_configs`, `ranking_clips`, `media_assets`, `import_jobs`, `tracks`, `timeline_items`, `transitions`, `export_jobs`), typed repositories (`global_repo.rs`, `project_repo.rs`), and `DatabaseManager` wired into Tauri app state with clean exit shutdown.
 - Verified with 14 Rust unit & SQLite integration tests covering init, migrations, repeated open, commit/rollback, FK restrict/cascade, close/reopen persistence, backup/restore, concurrent async access, and invalid/corrupt path handling.
 
-### Step 4: Typed IPC Contracts, Zod/Zustand & Project Hub Persistence *(Next)*
-- Verify provisional **macOS 13+** compatibility requirements across Tauri 2 WebKit, `rusqlite` (`bundled`), and Rust build targets.
-- Add `zod`, `zustand`, and scoped Tauri plugins (`dialog`, `fs`).
-- Build thin `#[tauri::command]` handlers (`src-tauri/src/commands/`) delegating to `DatabaseManager`, plus typed frontend IPC (`src/lib/ipc/`) and Zod schemas (`src/lib/schemas/`).
-- Wire **Project Hub / Library** and Video Ranking `Save as Draft` / `Recently Created` actions to live `GlobalDb` & `ProjectDb` persistence.
-- **Exit Criteria:** User can launch SenZ Studio offline, create/reopen/switch/backup/delete projects cleanly from the UI without blocking the main thread, and persist Video Ranking drafts across restarts.
+### Step 4: Typed IPC Contracts, Zod/Zustand & Project Hub Integration *(Completed)*
+- Installed `zod` (`4.6.7`) and `zustand` (`5.1.0`) for strict runtime IPC validation and selector-driven React state management.
+- Implemented Rust `ProjectService` (`src-tauri/src/services/project_service.rs`) enforcing project name/slug/canvas validation, duplicate-directory/registry overwrite protection, managed `<Application Support>/com.senzstudio.app/projects/<slug>/` provisioning (never exposing arbitrary filesystem paths over IPC), and atomic `project_config` + `ranking_configs` + `project.json` draft saves.
+- Implemented thin `#[tauri::command]` handlers (`src-tauri/src/commands/project.rs`) for `create_project`, `list_projects`, `open_project`, `close_project`, `get_project_details`, and `save_project_draft`, registered in `src-tauri/src/lib.rs` with clean exit shutdown.
+- Built typed frontend IPC layer (`src/lib/schemas/project.ts`, `src/lib/ipc/client.ts`, `src/lib/ipc/projects.ts`) and Zustand `useProjectStore` (`src/stores/projectStore.ts`).
+- Wired the `Library` sidebar route (`src/features/projects/LibraryPage.tsx`, `CreateProjectForm.tsx`) and Video Ranking workspace (`RecentlyCreatedDrawer.tsx`, controlled `RankingTitleSection`, `GeneralSettingsSection`, `PlaybackOrderSection`, and `Save as Draft` / `Close` controls) with loading, empty, error, retry, and success feedback states while preserving full screenshot fidelity.
+- Verified with Rust `backend_unit` + `database_integration` `ProjectService` tests and frontend `projectIpc` + `projectHub` tests. *(Note: provisional macOS 13+ compatibility verification and scoped `dialog`/`fs` Tauri plugins carry directly into Milestone 2 Media Import.)*
 
 ---
 

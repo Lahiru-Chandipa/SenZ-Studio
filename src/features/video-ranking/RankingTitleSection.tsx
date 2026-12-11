@@ -10,15 +10,28 @@ import {
 import { SliderBar } from "../../components/ui/SliderBar";
 import { ToggleSwitch } from "../../components/ui/ToggleSwitch";
 
-export function RankingTitleSection() {
+interface RankingTitleSectionProps {
+  title: string;
+  onTitleChange: (next: string) => void;
+  disabled?: boolean;
+}
+
+export function RankingTitleSection({
+  title,
+  onTitleChange,
+  disabled = false,
+}: RankingTitleSectionProps) {
   return (
     <section
-      aria-label="Video Ranking Title"
+      aria-labelledby="ranking-title-heading"
       className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4"
     >
       {/* Header row */}
       <div className="flex items-center justify-between gap-3">
-        <h2 className="text-[12.5px] leading-4 font-semibold text-[var(--text-primary)]">
+        <h2
+          id="ranking-title-heading"
+          className="text-[12.5px] leading-4 font-semibold text-[var(--text-primary)]"
+        >
           Video Ranking Title
         </h2>
         <div className="flex items-center gap-2">
@@ -143,9 +156,16 @@ export function RankingTitleSection() {
 
       {/* Large Title Input Area */}
       <div className="mt-4 border-b border-[var(--border-subtle)] pb-3">
-        <p className="text-[20px] leading-7 font-bold tracking-[-0.01em] text-[var(--text-muted)] select-none">
-          Enter ranking title...
-        </p>
+        <input
+          type="text"
+          aria-label="Video Ranking Title"
+          value={title}
+          disabled={disabled}
+          onChange={(event) => onTitleChange(event.target.value)}
+          placeholder="Enter ranking title..."
+          maxLength={200}
+          className="w-full bg-transparent text-[20px] leading-7 font-bold tracking-[-0.01em] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
+        />
       </div>
 
       {/* Title Stroke slider row */}

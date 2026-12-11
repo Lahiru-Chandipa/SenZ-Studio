@@ -6,20 +6,24 @@
 
 ## 1. Workspace Architecture
 
-### 1.1 Implemented Desktop Application Shell (Milestone 1, Step 2)
+### 1.1 Implemented Desktop Application Shell & Project Hub (Milestone 1, Steps 2–4)
 SenZ Studio uses a collapsible persistent left navigation sidebar (`216px` expanded / `64px` collapsed) paired with a main content viewport, driven by a single data-driven navigation registry (`src/app/navigation.ts`) so tool order, labels, and categories can be rearranged without rewriting UI components:
 
 - **Sidebar Navigation Sections (Data-Driven):**
-  - **Primary:** `Home`, `Library`
-  - **All Tools:** `Video Ranking` *(highlighted as the first available creative workspace)*, `Auto Clipping`, `Full Video Editor`, `AI Video Generator`, `Image Tools`, `Voiceover Tools`, `Split Screen`
+  - **Primary:** `Home`, `Library` *(active Project Hub backed by hybrid SQLite IPC)*
+  - **All Tools:** `Video Ranking` *(first available creative workspace)*, `Auto Clipping`, `Full Video Editor`, `AI Video Generator`, `Image Tools`, `Voiceover Tools`, `Split Screen`
   - **Others:** `Settings`, `Help`
 - **Home Dashboard (`home`):**
   - Clean `Creative Tools` heading over a subtle dark orbital radial backdrop.
   - Rounded pill category filter bar (`All`, `Video`, `Images`, `Other`) with royal-blue active selection pill.
   - Three-column unboxed card grid featuring wide `16:8.6` rounded offline CSS/SVG artwork previews, uppercase two-tone titles (`VIDEO RANKING`, `AUTO CLIPPING`, etc.), and concise descriptions underneath.
+- **Library / Project Hub (`library`):**
+  - Displays recently created and opened local projects from `app.db` (`list_projects`), inline **New Project** creation (`9:16` / `16:9` / `1:1` presets, `30`/`60 fps`, optional safe folder slug), loading/empty/error/retry/success banners, and **Open Project** / **Resume in Editor** / **Close** actions.
 - **Dedicated Coming Soon View:**
   - Clicking any unfinished sidebar item or tool card navigates inside the shell to a dedicated Coming Soon screen showing the tool's name, `"Under Development"` / `"Coming Soon"` status, planned local-first scope, and a **Back to Home** action—preserving sidebar navigation without dead buttons or error screens.
-- **Video Ranking Continuous Editor Workspace (`video-ranking`, layout shell):**
+- **Video Ranking Continuous Editor Workspace (`video-ranking`):**
+  - Top bar shows active project badge + close button and an active **Recently Created** pill toggling an inline project switcher/creator drawer.
+  - **Video Ranking Title**, **General Setting** (video height, background hex, caption toggle), **Playback Order** (`Custom Playback Order`, `Manual` / `Shuffle`), and **Save as Draft** persist directly to `<ProjectDir>/project.db` via typed IPC (`save_project_draft`). Clip import, `+ Add More Video`, and `Generate Video Ranking` remain honestly disabled until Milestones 2 and 6.
   ```text
   +---------------+-----------------------------------------------+--------------------+
   | Left Sidebar  | Header: Video Ranking      [Recently Created] | ?     Preview      |

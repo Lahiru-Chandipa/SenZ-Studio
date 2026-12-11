@@ -51,6 +51,7 @@ Every non-trivial feature, bug fix, or architectural change follows a discipline
 | Task | Command |
 | :--- | :--- |
 | Install JS dependencies | `pnpm install` |
+| Fetch/update Rust dependencies | `cargo fetch --manifest-path src-tauri/Cargo.toml` |
 | Start Vite dev server only | `pnpm dev` |
 | Start Tauri + Vite desktop app | `pnpm tauri dev` |
 | TypeScript strict check | `pnpm typecheck` (`tsc --noEmit`) |

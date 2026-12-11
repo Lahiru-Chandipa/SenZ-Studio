@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use senz_studio_lib::db::GlobalDb;
 use senz_studio_lib::domain::time::{RationalFps, validate_non_negative_us, validate_positive_us};
 use senz_studio_lib::error::AppError;
+use senz_studio_lib::services::project_service::{derive_safe_slug, validate_project_name};
 
 /// RAII temporary directory isolated under std::env::temp_dir() that removes
 /// itself on drop so backend tests never touch real user directories.
@@ -118,4 +119,49 @@ fn default_macos_global_db_path_matches_approved_application_support_location() 
         "Unexpected default global DB path: {}",
         path.display()
     );
+}
+
+#[test]
+fn project_name_and_slug_validators_reject_unsafe_or_empty_inputs() {
+    assert_eq!(
+        validate_project_name("  Top 5 Supercars  ").expect("trimmed valid name"),
+        "Top 5 Supercars"
+    );
+    assert!(matches!(
+        validate_project_name("   "),
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        validate_project_name(&"a".repeat(101)),
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        validate_project_name("Bad\nName"),
+        Err(AppError::Validation(_))
+    ));
+
+    assert_eq!(
+        derive_safe_slug("Top 5 Extreme Weather!", None).expect("derived slug"),
+        "top-5-extreme-weather"
+    );
+    assert_eq!(
+        derive_safe_slug("Any Name", Some("Custom_Slug-01")).expect("custom slug"),
+        "custom_slug-01"
+    );
+    assert!(matches!(
+        derive_safe_slug("!!!", None),
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        derive_safe_slug("Valid", Some("../escape")),
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        derive_safe_slug("Valid", Some("nested/path")),
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        derive_safe_slug("Valid", Some(".hidden")),
+        Err(AppError::Validation(_))
+    ));
 }

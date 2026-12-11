@@ -1,5 +1,6 @@
 import { ComingSoonPage } from "../features/coming-soon/ComingSoonPage";
 import { HomePage } from "../features/home/HomePage";
+import { LibraryPage } from "../features/projects/LibraryPage";
 import { VideoRankingPage } from "../features/video-ranking/VideoRankingPage";
 import { AppShell } from "./AppShell";
 import { getNavItemById } from "./navigation";
@@ -13,8 +14,12 @@ export function App() {
       return <HomePage onNavigate={navigate} />;
     }
 
+    if (activeRoute === "library") {
+      return <LibraryPage onOpenProjectWorkspace={() => navigate("video-ranking")} />;
+    }
+
     if (activeRoute === "video-ranking") {
-      return <VideoRankingPage />;
+      return <VideoRankingPage onNavigate={navigate} />;
     }
 
     const activeItem = getNavItemById(activeRoute);

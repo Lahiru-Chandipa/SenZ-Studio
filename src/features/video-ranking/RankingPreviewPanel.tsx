@@ -1,6 +1,17 @@
 import { Clapperboard, HelpCircle, Maximize, Play, Volume2 } from "lucide-react";
+import { formatAspectLabel } from "../../lib/schemas/project";
 
-export function RankingPreviewPanel() {
+interface RankingPreviewPanelProps {
+  width?: number;
+  height?: number;
+  fpsLabel?: string;
+}
+
+export function RankingPreviewPanel({
+  width = 1080,
+  height = 1920,
+  fpsLabel = "30 fps",
+}: RankingPreviewPanelProps) {
   return (
     <aside
       aria-label="Preview panel"
@@ -38,7 +49,7 @@ export function RankingPreviewPanel() {
               Import local clips to preview your ranking video and SVG overlays here.
             </p>
             <span className="font-mono-code mt-3.5 rounded-full border border-white/10 bg-black/30 px-2.5 py-1 text-[10px] text-[var(--text-secondary)]">
-              9:16 · 1080 × 1920 · 30 fps
+              {formatAspectLabel(width, height)} · {width} × {height} · {fpsLabel}
             </span>
           </div>
 

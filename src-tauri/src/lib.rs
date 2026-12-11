@@ -1,6 +1,8 @@
+pub mod commands;
 pub mod db;
 pub mod domain;
 pub mod error;
+pub mod services;
 
 use tauri::Manager;
 
@@ -18,16 +20,28 @@ pub fn run() -> Result<(), tauri::Error> {
 
             let global_db = tauri::async_runtime::block_on(db::GlobalDb::open_default())
                 .map_err(|err| std::io::Error::other(err.to_string()))?;
-            app.manage(db::DatabaseManager::new(global_db));
+            let projects_root = services::ProjectService::default_projects_root(global_db.path())
+                .map_err(|err| std::io::Error::other(err.to_string()))?;
+            let db_manager = db::DatabaseManager::new(global_db);
+            app.manage(services::ProjectService::new(db_manager, projects_root));
 
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![
+            commands::project::create_project,
+            commands::project::list_projects,
+            commands::project::open_project,
+            commands::project::close_project,
+            commands::project::get_project_details,
+            commands::project::save_project_draft,
+        ])
         .build(tauri::generate_context!())?;
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event
-            && let Some(db_manager) = app_handle.try_state::<db::DatabaseManager>()
-            && let Err(err) = tauri::async_runtime::block_on(db_manager.shutdown())
+            && let Some(project_service) = app_handle.try_state::<services::ProjectService>()
+            && let Err(err) =
+                tauri::async_runtime::block_on(project_service.db_manager().shutdown())
         {
             log::error!("Failed to shut down SQLite databases cleanly: {err}");
         }

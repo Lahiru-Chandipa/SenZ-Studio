@@ -13,6 +13,9 @@ use senz_studio_lib::domain::project::{
 };
 use senz_studio_lib::domain::time::RationalFps;
 use senz_studio_lib::error::AppError;
+use senz_studio_lib::services::project_service::{
+    CreateProjectInput, ProjectService, SaveProjectDraftInput,
+};
 use uuid::Uuid;
 
 static WORKSPACE_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -718,4 +721,245 @@ async fn invalid_paths_and_corrupt_files_return_structured_errors() {
     assert!(Connection::open(ws.path()).is_err());
 
     project_db.close().await.expect("close");
+}
+
+async fn make_isolated_project_service(ws: &IsolatedDbWorkspace) -> ProjectService {
+    let global = GlobalDb::open_at(ws.path().join("app.db"))
+        .await
+        .expect("open isolated global db");
+    let manager = DatabaseManager::new(global);
+    ProjectService::new(manager, ws.path().join("projects"))
+}
+
+#[tokio::test]
+async fn project_service_creates_lists_opens_closes_and_persists_drafts_across_reopen() {
+    let ws = IsolatedDbWorkspace::new("project_service_lifecycle");
+    let service = make_isolated_project_service(&ws).await;
+
+    // 1. Initially empty project list & no active project
+    assert!(
+        service
+            .list_projects(None)
+            .await
+            .expect("list empty")
+            .is_empty()
+    );
+    assert!(
+        service
+            .get_project_details(None)
+            .await
+            .expect("no active")
+            .is_none()
+    );
+
+    // 2. Create first project
+    let first = service
+        .create_project(CreateProjectInput {
+            name: "Top 3 Weather Moments".to_string(),
+            folder_slug: None,
+            width: Some(1080),
+            height: Some(1920),
+            fps_num: Some(30),
+            fps_den: Some(1),
+            background_color: Some("#111317".to_string()),
+        })
+        .await
+        .expect("create first project");
+
+    assert_eq!(first.config.name, "Top 3 Weather Moments");
+    assert_eq!(first.config.background_color, "#111317");
+    assert_eq!(first.schema_version, 1);
+    assert!(
+        ws.path()
+            .join("projects/top-3-weather-moments/project.db")
+            .is_file()
+    );
+    assert!(
+        ws.path()
+            .join("projects/top-3-weather-moments/project.json")
+            .is_file()
+    );
+
+    // 3. Save draft metadata & ranking settings on active project
+    let saved = service
+        .save_project_draft(SaveProjectDraftInput {
+            name: Some("Top 3 Extreme Storms".to_string()),
+            ranking_title: Some("Ranking the Top 3 Extreme Storms".to_string()),
+            video_height_percent: Some(75),
+            background_color: Some("#2B2A2A".to_string()),
+            enable_caption: Some(true),
+            custom_playback_order: Some(true),
+            playback_mode: Some("shuffle".to_string()),
+        })
+        .await
+        .expect("save project draft");
+
+    assert_eq!(saved.config.name, "Top 3 Extreme Storms");
+    assert_eq!(
+        saved.ranking_config.title_text,
+        "Ranking the Top 3 Extreme Storms"
+    );
+    assert_eq!(saved.ranking_config.video_height_percent, 75);
+    assert_eq!(saved.config.background_color, "#2B2A2A");
+    assert!(saved.ranking_config.enable_caption);
+    assert!(saved.ranking_config.custom_playback_order);
+    assert_eq!(saved.ranking_config.playback_mode, "shuffle");
+
+    // 4. Create a second project (switches active project cleanly)
+    let second = service
+        .create_project(CreateProjectInput {
+            name: "Best Racing Crashes".to_string(),
+            folder_slug: Some("racing-2026".to_string()),
+            width: Some(1920),
+            height: Some(1080),
+            fps_num: Some(60),
+            fps_den: Some(1),
+            background_color: None,
+        })
+        .await
+        .expect("create second project");
+
+    assert_eq!(second.config.width, 1920);
+    assert_eq!(second.config.fps.num, 60);
+    assert!(ws.path().join("projects/racing-2026/project.db").is_file());
+
+    // 5. List projects returns both registered projects
+    let listed = service
+        .list_projects(Some(10))
+        .await
+        .expect("list projects");
+    assert_eq!(listed.len(), 2);
+
+    // 6. Close active project -> active details become None
+    service.close_project().await.expect("close active project");
+    assert!(
+        service
+            .get_project_details(None)
+            .await
+            .expect("active after close")
+            .is_none()
+    );
+
+    // 7. Reopen first project by registered ID and confirm full persisted state
+    let reopened = service
+        .open_project(&first.config.id)
+        .await
+        .expect("reopen first project");
+    assert_eq!(reopened.config.id, first.config.id);
+    assert_eq!(reopened.config.name, "Top 3 Extreme Storms");
+    assert_eq!(
+        reopened.ranking_config.title_text,
+        "Ranking the Top 3 Extreme Storms"
+    );
+    assert_eq!(reopened.ranking_config.video_height_percent, 75);
+    assert_eq!(reopened.config.background_color, "#2B2A2A");
+    assert!(reopened.ranking_config.enable_caption);
+    assert!(reopened.ranking_config.custom_playback_order);
+    assert_eq!(reopened.ranking_config.playback_mode, "shuffle");
+
+    // 8. Querying a non-active project by explicit ID reads cleanly without switching active project
+    let inspected_second = service
+        .get_project_details(Some(&second.config.id))
+        .await
+        .expect("inspect second project")
+        .expect("second project exists");
+    assert_eq!(inspected_second.config.id, second.config.id);
+    let still_active = service
+        .get_project_details(None)
+        .await
+        .expect("active still first")
+        .expect("first still active");
+    assert_eq!(still_active.config.id, first.config.id);
+
+    service.db_manager().shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn project_service_rejects_invalid_names_duplicate_paths_and_unknown_ids() {
+    let ws = IsolatedDbWorkspace::new("project_service_validation");
+    let service = make_isolated_project_service(&ws).await;
+
+    // Invalid empty name
+    let empty_err = service
+        .create_project(CreateProjectInput {
+            name: "   ".to_string(),
+            folder_slug: None,
+            width: None,
+            height: None,
+            fps_num: None,
+            fps_den: None,
+            background_color: None,
+        })
+        .await;
+    assert!(matches!(empty_err, Err(AppError::Validation(_))));
+
+    // Path traversal attempt via folder_slug
+    let traversal_err = service
+        .create_project(CreateProjectInput {
+            name: "Escape Attempt".to_string(),
+            folder_slug: Some("../../etc".to_string()),
+            width: None,
+            height: None,
+            fps_num: None,
+            fps_den: None,
+            background_color: None,
+        })
+        .await;
+    assert!(matches!(traversal_err, Err(AppError::Validation(_))));
+
+    // Create a valid project, then attempt to overwrite the same folder slug
+    let original = service
+        .create_project(CreateProjectInput {
+            name: "Duplicate Check".to_string(),
+            folder_slug: Some("dup-folder".to_string()),
+            width: None,
+            height: None,
+            fps_num: None,
+            fps_den: None,
+            background_color: None,
+        })
+        .await
+        .expect("create original project");
+
+    let dup_err = service
+        .create_project(CreateProjectInput {
+            name: "Different Display Name".to_string(),
+            folder_slug: Some("dup-folder".to_string()),
+            width: None,
+            height: None,
+            fps_num: None,
+            fps_den: None,
+            background_color: None,
+        })
+        .await;
+    assert!(matches!(dup_err, Err(AppError::Validation(_))));
+
+    // Original project must remain intact and un-overwritten
+    let fetched = service
+        .get_project_details(Some(&original.config.id))
+        .await
+        .expect("fetch original")
+        .expect("original still present");
+    assert_eq!(fetched.config.name, "Duplicate Check");
+
+    // Opening unknown project ID returns structured NotFound
+    let unknown_err = service.open_project("nonexistent-project-id").await;
+    assert!(matches!(unknown_err, Err(AppError::NotFound(_))));
+
+    // Saving draft when no project is active returns NotFound
+    service.close_project().await.expect("close");
+    let no_active_save = service
+        .save_project_draft(SaveProjectDraftInput {
+            name: None,
+            ranking_title: Some("Orphan".to_string()),
+            video_height_percent: None,
+            background_color: None,
+            enable_caption: None,
+            custom_playback_order: None,
+            playback_mode: None,
+        })
+        .await;
+    assert!(matches!(no_active_save, Err(AppError::NotFound(_))));
+
+    service.db_manager().shutdown().await.expect("shutdown");
 }

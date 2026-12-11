@@ -18,7 +18,7 @@ Because SenZ Studio has **no cloud backend, no SaaS accounts, and no background 
 
 ## 2. Tauri 2 Capability & IPC Hardening
 
-- **Default-Deny Capabilities:** Use Tauri 2 capability manifests (`src-tauri/capabilities/default.json`) scoped strictly to required plugins (`dialog`, `fs`).
+- **Default-Deny Capabilities:** Use Tauri 2 capability manifests (`src-tauri/capabilities/default.json`) with minimal WebView permissions (`core:default`). Native macOS file picking (`tauri-plugin-dialog`) is orchestrated from Rust commands so the WebView never receives direct broad `fs` or unrestricted dialog privileges.
 - **No Arbitrary Shell Execution:** Never expose generic `sh -c`, shell execution APIs, or arbitrary binary spawning to the frontend. All `ffmpeg` and `ffprobe` invocations occur exclusively inside Rust domain services.
 - **Asset Protocol Scoping:** Configure Tauri's `asset://` protocol with explicit scope rules so the WebView can read only:
   - User-imported external media files (registered in `project.db`)
@@ -53,6 +53,7 @@ Every user-supplied URL must be treated as **untrusted input** and handled exclu
 
 - **Scheme Enforcement:** Require `https://` by default; reject `file://`, `ftp://`, `data:`, `javascript:`, `gopher:`, and plain `http://` URLs. Never allow URL import to read local files.
 - **SSRF & DNS Rebinding Protection:**
+  - Configure `reqwest` with `default-features = false` (`rustls` + `stream` only) so implicit system-proxy auto-routing cannot bypass SSRF host/IP checks.
   - Resolve DNS before establishing a TCP/TLS connection and block all loopback (`127.0.0.0/8`, `::1`), RFC1918 private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local / metadata (`169.254.0.0/16`, `fe80::/10`), multicast, and unique-local IPv6 (`fc00::/7`) addresses.
   - Pin the HTTP client connection to the validated resolved IP address so DNS rebinding cannot redirect the connection to a private host after validation.
 - **Redirect Validation:** Enforce a strict maximum redirect limit (e.g., `5` hops) and re-run full HTTPS scheme + DNS/IP SSRF validation on every redirect location.

@@ -84,7 +84,7 @@ SenZ Studio separates **interactive editorial state and live preview** from **du
 
 ## 3. Repository & Planned Modular Directory Structure
 
-> **Status:** Root configuration (`package.json`, `tsconfig.json`, `vite.config.ts`, `index.html`), the desktop application shell & navigation (`src/main.tsx`, `src/app/`, `src/components/ui/`, `src/features/home/`, `src/features/coming-soon/`, `src/features/video-ranking/`, `src/styles/tokens.css`), and the Tauri 2 skeleton (`src-tauri/Cargo.toml`, `tauri.conf.json`, `capabilities/default.json`, `src/main.rs`, `src/lib.rs`) are implemented. Modules marked *(planned)* will be added in subsequent milestones.
+> **Status:** Root configuration (`package.json`, `tsconfig.json`, `vite.config.ts`, `vitest.config.ts`, `index.html`), the desktop application shell, Project Hub & Video Ranking workspace (`src/main.tsx`, `src/app/`, `src/components/ui/`, `src/features/{home,projects,coming-soon,video-ranking}/`, `src/lib/{ipc,schemas}/`, `src/stores/projectStore.ts`, `src/styles/tokens.css`), and the Tauri 2 + Hybrid SQLite + Project IPC backend (`src-tauri/Cargo.toml`, `tauri.conf.json`, `capabilities/default.json`, `migrations/`, `src/{main.rs,lib.rs,error.rs,domain/,db/,services/,commands/}`) are implemented. Modules marked *(planned)* will be added in subsequent milestones.
 
 ```text
 SenZ-Studio/
@@ -99,27 +99,29 @@ SenZ-Studio/
 ├── src/                         # React + TypeScript Frontend
 │   ├── main.tsx                 # React entry point
 │   ├── app/                     # App, AppShell, Sidebar, navigation registry & useAppNavigation
-│   ├── components/ui/           # Reusable Button, Badge, Card, PageHeader, SectionCard
+│   ├── components/ui/           # Reusable Button, Badge, Card, PageHeader, ToggleSwitch, SliderBar, FeedbackBanner
 │   ├── features/
 │   │   ├── home/                # HomePage, ToolCard, original offline ToolArtwork
+│   │   ├── projects/            # LibraryPage (Project Hub) & CreateProjectForm
 │   │   ├── coming-soon/         # ComingSoonPage for planned tools and utility sections
-│   │   └── video-ranking/       # VideoRankingPage, ClipImportSection, mediaImportTypes, RankingClipCard, Preview
+│   │   └── video-ranking/       # VideoRankingPage, RecentlyCreatedDrawer, ClipImportSection, RankingClipCard, Preview
 │   ├── styles/tokens.css        # Design tokens & Tailwind CSS v4 theme
-│   ├── stores/                  # (planned) Zustand stores + Undo/Redo command history
-│   └── lib/                     # (planned) ipc/, schemas/, time/, composition/
+│   ├── stores/                  # Zustand stores (projectStore.ts; timeline/undo store planned for M3)
+│   └── lib/                     # ipc/ (typed Tauri wrappers), schemas/ (Zod DTOs); time/, composition/ (planned)
 └── src-tauri/                   # Rust Backend (Tauri 2)
     ├── Cargo.toml               # Rust crate manifest + [[test]] targets into ../tests/
     ├── tauri.conf.json          # Window, bundle & CSP configuration
     ├── capabilities/            # Tauri 2 least-privilege capability manifests
     ├── migrations/              # Forward-only SQLite migrations (global/0001_*.sql, project/0001_*.sql)
     └── src/
-        ├── main.rs / lib.rs     # App initialization, Tauri state (DatabaseManager) & shutdown hooks
+        ├── main.rs / lib.rs     # App initialization, Tauri state (ProjectService), command registration & shutdown hooks
         ├── error.rs             # Unified AppError serialized to IPC + rusqlite error mapping
         ├── domain/              # Core Rust structs (project, ranking, media, timeline) & time validators
         ├── db/                  # Non-blocking rusqlite managers (GlobalDb, ProjectDb, DatabaseManager), repos, migrations & backups
+        ├── services/            # Application services (ProjectService validation, slug safety & lifecycle orchestration)
+        ├── commands/            # Thin #[tauri::command] entrypoints (project.rs)
         ├── media/               # (planned) import/ (provider registry, adapters, download mgr), ffprobe, caches
-        ├── render/              # (planned) RenderPlan compiler, SVG rasterizer, FFmpeg runner
-        └── commands/            # (planned) Thin #[tauri::command] entrypoints per domain
+        └── render/              # (planned) RenderPlan compiler, SVG rasterizer, FFmpeg runner
 ```
 
 ---
@@ -173,14 +175,14 @@ SenZ Studio supports two first-class import workflows coordinated by a modular R
 - **`ImportJob` & `ImportResult`:** Tracks explicit lifecycle states (`queued -> validating -> downloading -> verifying -> probing -> completed | cancelled | unsupported | auth_required | failed`) with clean retry and cancellation handling. A pasted URL is **never** considered an imported media asset until `probing` succeeds and `media_assets` is committed.
 
 #### Local-File Import Flow
-1. User drops files or selects them via Tauri dialog (`media_import_files(paths)`).
-2. `MediaImportService` validates canonical paths, computes a fast file fingerprint (`file_size_bytes` + partial SHA-256), and invokes `MediaMetadataService` (`ffprobe`).
+1. User clicks **Browse Files**, invoking a thin Rust IPC command backed by `tauri-plugin-dialog` (native macOS `NSOpenPanel`, keeping broad filesystem/dialog permissions out of the WebView) — or selects explicit paths validated in Rust.
+2. `MediaImportService` validates canonical paths, computes a fast file fingerprint (`file_size_bytes` + partial SHA-256 via `sha2`), and invokes `MediaMetadataService` (`ffprobe` via `tokio::process::Command`).
 3. Rust persists `media_assets` (`storage_mode = 'external'`, `source_type = 'local_file'`) in `project.db` without copying the source file and queues background thumbnail/waveform/proxy generation.
 
 #### URL Import Flow
 1. User pastes a URL into the Video Ranking clip import section (client-side pure classifier provides immediate capability/security preview without making network calls) and clicks **Import** (`media_import_url(url)`).
 2. `MediaImportService` resolves the URL via `ProviderRegistry` and verifies `ProviderCapabilities`. If unsupported or authorization is required, the job terminates cleanly with a structured error (`PlatformDownloadUnsupported` / `AuthorizationRequired`) and offers local-file import.
-3. For authorized/direct HTTPS media URLs, `MediaDownloadManager` validates HTTPS, DNS/IP safety (blocking private/loopback ranges), redirects, size cap, MIME type, and file signature while streaming to a temporary `.part` file.
+3. For authorized/direct HTTPS media URLs, `MediaDownloadManager` (`reqwest` `0.13` with `rustls` + `stream`, `default-features = false`, `url`, `futures-util`, and `tokio_util::sync::CancellationToken`) validates HTTPS, DNS/IP safety (blocking private/loopback ranges and pinning resolved IPs), redirects, size cap, MIME type, and file signature while streaming to a temporary `.part` file.
 4. On completion, the verified file is atomically moved to `<ProjectDir>/assets/imported/<asset_uuid>.<ext>`, probed via `MediaMetadataService` (`ffprobe`), and committed to `project.db` (`storage_mode = 'url_downloaded'`, `source_type = 'url'`). On failure or cancellation, `.part` files are deleted cleanly.
 
 ### 5.2 Timeline Editing & Persistence Flow
