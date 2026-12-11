@@ -1,0 +1,339 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use chrono::Utc;
+use rusqlite::{Connection, Transaction};
+use uuid::Uuid;
+
+use super::connection::{
+    checkpoint_wal_truncate, create_online_backup, open_configured_connection, restore_from_backup,
+    run_immediate_tx,
+};
+use super::migrations::{PROJECT_MIGRATIONS, apply_migrations, current_schema_version};
+use super::project_repo;
+use crate::domain::project::{
+    ImportJob, MediaAsset, ProjectConfig, ProjectManifest, RankingClip, RankingConfig,
+    TimelineItem, Track,
+};
+use crate::error::{AppError, AppResult};
+
+const PROJECT_DB_FILENAME: &str = "project.db";
+const PROJECT_MANIFEST_FILENAME: &str = "project.json";
+
+/// Non-blocking handle to a single project's SQLite database (`<ProjectDir>/project.db`).
+///
+/// Manages structured project directories (`project.db`, `project.json`,
+/// `assets/imported/`, `backups/`), runs all SQLite I/O off the UI/async reactor thread,
+/// and checkpoints WAL cleanly on close.
+#[derive(Clone)]
+pub struct ProjectDb {
+    project_dir: PathBuf,
+    db_path: PathBuf,
+    conn: Arc<Mutex<Option<Connection>>>,
+}
+
+impl ProjectDb {
+    /// Provisions a new structured project directory, initializes `project.db` with all
+    /// migrations, inserts `project_config` + default `ranking_configs`, and writes
+    /// `<ProjectDir>/project.json`.
+    pub async fn create_in_dir(
+        project_dir: impl Into<PathBuf>,
+        config: ProjectConfig,
+    ) -> AppResult<Self> {
+        let project_dir = project_dir.into();
+        if project_dir.as_os_str().is_empty() {
+            return Err(AppError::InvalidPath(
+                "Project directory path cannot be empty".to_string(),
+            ));
+        }
+
+        let db_path = project_dir.join(PROJECT_DB_FILENAME);
+        let dir_clone = project_dir.clone();
+        let db_path_clone = db_path.clone();
+
+        let conn = tokio::task::spawn_blocking(move || -> AppResult<Connection> {
+            if db_path_clone.exists() {
+                return Err(AppError::Validation(format!(
+                    "Project database already exists at {}",
+                    db_path_clone.display()
+                )));
+            }
+            fs::create_dir_all(dir_clone.join("assets").join("imported"))?;
+            fs::create_dir_all(dir_clone.join("backups"))?;
+
+            let mut conn = open_configured_connection(&db_path_clone)?;
+            let version = apply_migrations(
+                &mut conn,
+                PROJECT_MIGRATIONS,
+                Some(&dir_clone.join("backups")),
+            )?;
+
+            let default_ranking = RankingConfig {
+                id: Uuid::new_v4().to_string(),
+                project_id: config.id.clone(),
+                title_text: String::new(),
+                title_style_json: r#"{"schemaVersion":1}"#.to_string(),
+                video_height_percent: 80,
+                background_color: "#2B2A2A".to_string(),
+                enable_caption: false,
+                custom_playback_order: false,
+                playback_mode: "manual".to_string(),
+                updated_at: config.updated_at.clone(),
+            };
+
+            run_immediate_tx(&mut conn, |tx| {
+                project_repo::upsert_project_config(tx, &config)?;
+                project_repo::upsert_ranking_config(tx, &default_ranking)?;
+                Ok(())
+            })?;
+
+            write_project_manifest(&dir_clone, &config, version)?;
+            Ok(conn)
+        })
+        .await??;
+
+        Ok(Self {
+            project_dir,
+            db_path,
+            conn: Arc::new(Mutex::new(Some(conn))),
+        })
+    }
+
+    /// Opens an existing project directory (`<ProjectDir>/project.db`), validating directory
+    /// presence, integrity, and forward-only schema migrations.
+    pub async fn open_in_dir(project_dir: impl Into<PathBuf>) -> AppResult<Self> {
+        let project_dir = project_dir.into();
+        let db_path = project_dir.join(PROJECT_DB_FILENAME);
+        let dir_clone = project_dir.clone();
+        let db_path_clone = db_path.clone();
+
+        let conn = tokio::task::spawn_blocking(move || -> AppResult<Connection> {
+            if !dir_clone.is_dir() {
+                return Err(AppError::InvalidPath(format!(
+                    "Project directory does not exist: {}",
+                    dir_clone.display()
+                )));
+            }
+            if !db_path_clone.is_file() {
+                return Err(AppError::DbOpenFailed(format!(
+                    "Project database not found at {}",
+                    db_path_clone.display()
+                )));
+            }
+
+            let backups_dir = dir_clone.join("backups");
+            fs::create_dir_all(&backups_dir)?;
+
+            let mut conn = open_configured_connection(&db_path_clone)?;
+            apply_migrations(&mut conn, PROJECT_MIGRATIONS, Some(&backups_dir))?;
+            Ok(conn)
+        })
+        .await??;
+
+        Ok(Self {
+            project_dir,
+            db_path,
+            conn: Arc::new(Mutex::new(Some(conn))),
+        })
+    }
+
+    pub fn project_dir(&self) -> &Path {
+        &self.project_dir
+    }
+
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
+    pub fn backups_dir(&self) -> PathBuf {
+        self.project_dir.join("backups")
+    }
+
+    pub async fn with_conn<T, F>(&self, operation: F) -> AppResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> AppResult<T> + Send + 'static,
+    {
+        let conn_arc = Arc::clone(&self.conn);
+        tokio::task::spawn_blocking(move || {
+            let guard = conn_arc
+                .lock()
+                .map_err(|_| AppError::Concurrency("ProjectDb mutex poisoned".to_string()))?;
+            let conn = guard.as_ref().ok_or(AppError::DbClosed)?;
+            operation(conn)
+        })
+        .await?
+    }
+
+    pub async fn with_write_tx<T, F>(&self, operation: F) -> AppResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Transaction<'_>) -> AppResult<T> + Send + 'static,
+    {
+        let conn_arc = Arc::clone(&self.conn);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = conn_arc
+                .lock()
+                .map_err(|_| AppError::Concurrency("ProjectDb mutex poisoned".to_string()))?;
+            let conn = guard.as_mut().ok_or(AppError::DbClosed)?;
+            run_immediate_tx(conn, operation)
+        })
+        .await?
+    }
+
+    pub async fn schema_version(&self) -> AppResult<i64> {
+        self.with_conn(current_schema_version).await
+    }
+
+    pub async fn get_project_config(&self) -> AppResult<Option<ProjectConfig>> {
+        self.with_conn(project_repo::get_project_config).await
+    }
+
+    pub async fn upsert_project_config(&self, config: ProjectConfig) -> AppResult<()> {
+        let project_dir = self.project_dir.clone();
+        self.with_write_tx(move |tx| {
+            project_repo::upsert_project_config(tx, &config)?;
+            let version = current_schema_version(tx)?;
+            write_project_manifest(&project_dir, &config, version)?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn get_ranking_config(&self, project_id: String) -> AppResult<Option<RankingConfig>> {
+        self.with_conn(move |conn| project_repo::get_ranking_config(conn, &project_id))
+            .await
+    }
+
+    pub async fn upsert_ranking_config(&self, config: RankingConfig) -> AppResult<()> {
+        self.with_write_tx(move |tx| project_repo::upsert_ranking_config(tx, &config))
+            .await
+    }
+
+    pub async fn upsert_ranking_clip(&self, clip: RankingClip) -> AppResult<()> {
+        self.with_write_tx(move |tx| project_repo::upsert_ranking_clip(tx, &clip))
+            .await
+    }
+
+    pub async fn list_ranking_clips(
+        &self,
+        ranking_config_id: String,
+    ) -> AppResult<Vec<RankingClip>> {
+        self.with_conn(move |conn| project_repo::list_ranking_clips(conn, &ranking_config_id))
+            .await
+    }
+
+    pub async fn reorder_ranking_clips(&self, ordered_clip_ids: Vec<String>) -> AppResult<()> {
+        self.with_write_tx(move |tx| project_repo::reorder_ranking_clips(tx, &ordered_clip_ids))
+            .await
+    }
+
+    pub async fn delete_ranking_clip(&self, clip_id: String) -> AppResult<bool> {
+        self.with_write_tx(move |tx| project_repo::delete_ranking_clip(tx, &clip_id))
+            .await
+    }
+
+    pub async fn upsert_media_asset(&self, asset: MediaAsset) -> AppResult<()> {
+        self.with_write_tx(move |tx| project_repo::upsert_media_asset(tx, &asset))
+            .await
+    }
+
+    pub async fn list_media_assets(&self) -> AppResult<Vec<MediaAsset>> {
+        self.with_conn(project_repo::list_media_assets).await
+    }
+
+    pub async fn get_media_asset(&self, asset_id: String) -> AppResult<Option<MediaAsset>> {
+        self.with_conn(move |conn| project_repo::get_media_asset(conn, &asset_id))
+            .await
+    }
+
+    pub async fn delete_media_asset(&self, asset_id: String) -> AppResult<bool> {
+        self.with_write_tx(move |tx| project_repo::delete_media_asset(tx, &asset_id))
+            .await
+    }
+
+    pub async fn upsert_import_job(&self, job: ImportJob) -> AppResult<()> {
+        self.with_write_tx(move |tx| project_repo::upsert_import_job(tx, &job))
+            .await
+    }
+
+    pub async fn insert_track(&self, track: Track) -> AppResult<()> {
+        self.with_write_tx(move |tx| project_repo::insert_track(tx, &track))
+            .await
+    }
+
+    pub async fn insert_timeline_item(&self, item: TimelineItem) -> AppResult<()> {
+        self.with_write_tx(move |tx| project_repo::insert_timeline_item(tx, &item))
+            .await
+    }
+
+    /// Creates a timestamped, integrity-checked online SQLite backup inside `<ProjectDir>/backups/`.
+    pub async fn create_backup(&self) -> AppResult<PathBuf> {
+        let timestamp = Utc::now().format("%Y%m%d-%H%M%S");
+        let suffix = &Uuid::new_v4().simple().to_string()[..8];
+        let dest = self
+            .backups_dir()
+            .join(format!("project-{timestamp}-{suffix}.db"));
+        self.backup_to(dest).await
+    }
+
+    /// Creates an integrity-checked online SQLite backup at a caller-specified path.
+    pub async fn backup_to(&self, dest_path: impl Into<PathBuf>) -> AppResult<PathBuf> {
+        let dest = dest_path.into();
+        self.with_conn(move |conn| create_online_backup(conn, &dest))
+            .await
+    }
+
+    /// Restores `project.db` from a verified backup snapshot.
+    pub async fn restore_from_backup(&self, backup_path: impl Into<PathBuf>) -> AppResult<()> {
+        let src = backup_path.into();
+        let conn_arc = Arc::clone(&self.conn);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = conn_arc
+                .lock()
+                .map_err(|_| AppError::Concurrency("ProjectDb mutex poisoned".to_string()))?;
+            let conn = guard.as_mut().ok_or(AppError::DbClosed)?;
+            restore_from_backup(&src, conn)
+        })
+        .await?
+    }
+
+    /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` and closes the project SQLite connection cleanly.
+    pub async fn close(&self) -> AppResult<()> {
+        let conn_arc = Arc::clone(&self.conn);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = conn_arc
+                .lock()
+                .map_err(|_| AppError::Concurrency("ProjectDb mutex poisoned".to_string()))?;
+            if let Some(conn) = guard.take() {
+                checkpoint_wal_truncate(&conn)?;
+            }
+            Ok(())
+        })
+        .await?
+    }
+}
+
+fn write_project_manifest(
+    project_dir: &Path,
+    config: &ProjectConfig,
+    schema_version: i64,
+) -> AppResult<()> {
+    let manifest = ProjectManifest {
+        schema_version,
+        project_id: config.id.clone(),
+        name: config.name.clone(),
+        width: config.width,
+        height: config.height,
+        fps_num: config.fps.num,
+        fps_den: config.fps.den,
+        updated_at: config.updated_at.clone(),
+    };
+    let json = serde_json::to_string_pretty(&manifest)?;
+    let tmp_path = project_dir.join(format!("{PROJECT_MANIFEST_FILENAME}.tmp"));
+    let final_path = project_dir.join(PROJECT_MANIFEST_FILENAME);
+    fs::write(&tmp_path, json)?;
+    fs::rename(&tmp_path, &final_path)?;
+    Ok(())
+}

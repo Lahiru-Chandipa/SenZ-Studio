@@ -55,14 +55,20 @@ Every non-trivial feature, bug fix, or architectural change follows a discipline
 | Start Tauri + Vite desktop app | `pnpm tauri dev` |
 | TypeScript strict check | `pnpm typecheck` (`tsc --noEmit`) |
 | Typecheck + production Vite build | `pnpm build` |
+| Complete test suite (frontend + Rust) | `pnpm test` |
+| Frontend unit & component tests | `pnpm test:frontend` (`vitest run`) |
+| Frontend test watch mode | `pnpm test:frontend:watch` (`vitest`) |
+| Frontend coverage report | `pnpm test:frontend:coverage` (`vitest run --coverage`) |
+| Rust backend unit tests | `pnpm test:backend` |
+| Rust integration test harnesses | `pnpm test:integration` |
+| Full Rust test suite | `pnpm test:rust` (`cargo test --manifest-path src-tauri/Cargo.toml`) |
 | Rust format check | `cargo fmt --manifest-path src-tauri/Cargo.toml --check` |
 | Rust lint | `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` |
-| Rust tests | `cargo test --manifest-path src-tauri/Cargo.toml` |
 | Development macOS bundle | `pnpm tauri build` |
 
 ### Planned Commands (Upcoming Milestones)
 - `pnpm lint` — ESLint / Biome frontend linting (not yet configured)
-- `pnpm test` — Vitest unit and component test suite (not yet configured)
+- E2E automation command — Deferred until typed IPC mocking supports Vite-mode Playwright cleanly (see `tests/e2e/workflows/README.md`)
 
 ---
 

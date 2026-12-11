@@ -62,5 +62,5 @@ Follow the 5-phase engineering loop defined in `docs/DEVELOPMENT_WORKFLOW.md`:
 
 ## 4. Current Project State
 
-- **Active Milestone:** Milestone 1, Step 2 (Main Application Shell & Navigation) complete; Milestone 1, Step 3+ (Hybrid SQLite & Project Persistence) pending.
-- **Codebase Status:** Tauri 2 + React + Vite + TypeScript (`strict`) + Tailwind CSS v4 + `lucide-react` desktop shell is implemented with persistent left sidebar, Home creative-tools dashboard, Coming Soon pages, and Video Ranking workspace layout (`src/app/`, `src/components/ui/`, `src/features/`, `src/styles/tokens.css`, `src-tauri/`). Linter (`pnpm lint`), test runner (`pnpm test`), `rusqlite`, Zod/Zustand, and FFmpeg modules have **not** been added yet.
+- **Active Milestone:** Milestone 1, Step 3 (Hybrid SQLite Database Foundation) complete; Milestone 1, Step 4 (Typed IPC Contracts, Zod/Zustand & Project Hub UI Wiring) next.
+- **Codebase Status:** Tauri 2 + React + Vite + TypeScript (`strict`) + Tailwind CSS v4 + `lucide-react` desktop shell, unified `tests/` infrastructure, and non-blocking `rusqlite` (`bundled`, `backup`) hybrid SQLite persistence (`src-tauri/migrations/`, `src-tauri/src/{error.rs, domain/, db/}`) are implemented and tested. Linter (`pnpm lint`), Zod/Zustand, Tauri IPC command handlers (`src-tauri/src/commands/`), media import, and FFmpeg modules have **not** been added yet.

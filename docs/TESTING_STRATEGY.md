@@ -4,16 +4,46 @@
 
 ---
 
-## 1. Testing Pyramid & Ownership
+## 1. Test Directory Structure & Ownership
+
+SenZ Studio uses a single unified `tests/` hierarchy at the repository root wired directly into **Vitest** (`vitest.config.ts`) for frontend tests and **Cargo `[[test]]` targets** (`src-tauri/Cargo.toml`) for Rust backend unit and integration tests—avoiding duplicate test directories:
+
+```text
+tests/
+├── unit/
+│   ├── frontend/                # Vitest + React Testing Library (jsdom) unit & UI tests
+│   └── backend/                 # Cargo [[test]] "backend_unit" (Rust unit & isolation tests)
+├── integration/
+│   ├── database/                # Cargo [[test]] "database_integration" (hybrid SQLite harness)
+│   ├── media-import/            # Cargo [[test]] "media_import_integration" (fixtures + URL import)
+│   └── rendering/               # Cargo [[test]] "rendering_integration" (FFmpeg RenderPlan harness)
+├── e2e/
+│   └── workflows/               # Planned E2E specs (Playwright deferred; see e2e/workflows/README.md)
+├── fixtures/
+│   ├── images/                  # Tiny deterministic PNG fixture (sample-1x1.png)
+│   ├── audio/                   # Tiny deterministic PCM WAV fixture (sample-silence.wav)
+│   └── videos/                  # Ephemeral synthetic lavfi video generation policy
+└── manual/
+    ├── UI_CHECKLIST.md          # Native macOS desktop UI & accessibility verification
+    ├── VIDEO_RANKING_TESTS.md   # Video Ranking workspace & future editing test plan
+    └── MEDIA_IMPORT_TESTS.md    # 10-case authorized HTTPS URL + local import test matrix
+```
+
+### Testing Pyramid & Technologies
 
 | Layer | Tools | Scope & Speed |
 | :--- | :--- | :--- |
-| **Pure Domain Unit Tests (TS & Rust)** | `vitest`, `cargo test` | Timecode math, frame snapping, timeline trim/split/overlap validation, shared composition evaluation at time `t`, FFmpeg `RenderPlan` generation. Fast (<1s). |
-| **Hybrid Persistence & Migration Tests (Rust)** | `cargo test` + temp-dir SQLite (`rusqlite` bundled) | Running `migrations/global/` (`app.db`) and `migrations/project/` (`project.db`), `BEGIN IMMEDIATE` rollback, WAL checkpoint on close, online backup snapshots, `ON DELETE RESTRICT` asset checks. |
-| **SVG Overlay & Visual Parity Tests** | `vitest`, `cargo test` + rasterized frame pixel-diff checks | Verifying SVG template generation from shared `properties_json`, transparent RGBA/PNG rasterization, font fallback behavior, and visual similarity against WebView preview snapshots. |
-| **Media & Render Integration Tests (Rust)** | `cargo test` + tiny synthetic fixtures (`ffmpeg -f lavfi`) | Local `BinaryResolver`, probing real media with local `ffprobe`, generating thumbnails/waveforms, executing short 1–2s `ffmpeg` test exports with rasterized overlay frames and verifying output streams. |
-| **Frontend Component & Store Tests (TS)** | `vitest` + `@testing-library/react` | Zustand store actions + Undo/Redo stack, Zod schema validation, Inspector & Ranking builder state transitions. |
-| **Desktop E2E Smoke Verification** | Tauri dev build + manual / scripted checklists | Full 9-step v1 workflow on macOS (create -> import -> arrange -> rank -> export -> play output + backup/relink checks). |
+| **Frontend Unit & Component Tests (`tests/unit/frontend/`)** | `vitest`, `@testing-library/react`, `@testing-library/user-event`, `@testing-library/jest-dom`, `jsdom`, `@vitest/coverage-v8` | Navigation registry, URL classification & capability matrix, shell/dashboard/Coming Soon/Video Ranking UI flows, future Zustand stores & Zod schemas. Fast (<1s). |
+| **Backend Unit Tests (`tests/unit/backend/` + Rust `#[cfg(test)]`)** | Built-in `cargo test` (`--test backend_unit`) | Crate invariants, isolated temp-directory guards, future microsecond timebase math, URL SSRF validation, `RenderPlan` golden checks. |
+| **Hybrid Persistence & Migration Integration (`tests/integration/database/`)** | `cargo test --test database_integration` + isolated temp dirs | Hybrid `app.db` & `<ProjectDir>/project.db` layout, migrations, `BEGIN IMMEDIATE` rollback, WAL checkpoint on close, online backup snapshots, `ON DELETE RESTRICT` asset checks. |
+| **Media Import Integration (`tests/integration/media-import/`)** | `cargo test --test media_import_integration` + `tests/fixtures/` + local mock HTTP server (Milestone 2) | Synthetic fixture signature validation, local `ffprobe`, authorized direct HTTPS URL import bounds (SSRF, redirects, size cap, MIME + magic bytes, cancellation cleanup). Never hits live internet servers in CI/unit runs. |
+| **Rendering Integration (`tests/integration/rendering/`)** | `cargo test --test rendering_integration` + ephemeral `ffmpeg -f lavfi` fixtures | Isolated render temp dirs, SVG rasterization parity checks, `RenderPlan` argument vectors, short synthetic `.mp4` exports. |
+| **End-to-End & Desktop Smoke (`tests/e2e/workflows/`, `tests/manual/`)** | `pnpm tauri dev` + structured manual checklists (`tests/manual/`) | Full macOS native desktop workflows. Playwright is intentionally deferred because macOS WKWebView does not expose CDP / `tauri-driver` natively; Vite-mode Playwright with mocked IPC is documented in `tests/e2e/workflows/README.md` for future milestones. |
+
+### Test Isolation & Network Separation Rules
+- Tests must **never** modify real user media, read personal directories, or touch real `~/Library/Application Support/com.senzstudio.app/`.
+- Every file-writing test runs inside an isolated RAII `std::env::temp_dir()` folder that removes all temporary files on `Drop`.
+- Standard test runs (`pnpm test`, `pnpm test:frontend`, `pnpm test:rust`) must remain **100% offline** with zero external internet dependencies. Any future live-network checks must be explicitly separated as manual or opt-in tests.
 
 ---
 
@@ -49,16 +79,29 @@
 
 ---
 
-## 3. Verification Gates Before Completion
+## 3. Executable Test Commands & Verification Gates
 
-### Active Checks (Current Scaffold)
-1. `pnpm typecheck` passes with 0 errors.
+### Configured Commands (Verified Active)
+| Scope | Command |
+| :--- | :--- |
+| Complete automated test suite | `pnpm test` (`pnpm test:frontend && pnpm test:rust`) |
+| Frontend unit & component tests | `pnpm test:frontend` (`vitest run`) |
+| Frontend watch mode | `pnpm test:frontend:watch` (`vitest`) |
+| Frontend test coverage (v8) | `pnpm test:frontend:coverage` (`vitest run --coverage`) |
+| Rust backend unit tests | `pnpm test:backend` (`cargo test --manifest-path src-tauri/Cargo.toml --lib --bins --test backend_unit`) |
+| Rust integration test harnesses | `pnpm test:integration` (`cargo test --manifest-path src-tauri/Cargo.toml --test database_integration --test media_import_integration --test rendering_integration`) |
+| Full Rust test suite | `pnpm test:rust` (`cargo test --manifest-path src-tauri/Cargo.toml`) |
+
+### Verification Gates Before Completion
+1. `pnpm typecheck` passes with 0 errors (checks `src/`, `tests/unit/frontend/`, and `vitest.config.ts`).
 2. `pnpm build` completes cleanly.
-3. `cargo fmt --manifest-path src-tauri/Cargo.toml --check` passes with 0 diffs.
-4. `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` passes with 0 warnings.
-5. `cargo test --manifest-path src-tauri/Cargo.toml` passes with 0 failures.
-6. `pnpm tauri dev` launches the native macOS desktop window cleanly.
+3. `pnpm test:frontend` passes with 0 failing tests.
+4. `cargo fmt --manifest-path src-tauri/Cargo.toml --check` passes with 0 diffs.
+5. `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` passes with 0 warnings.
+6. `pnpm test:rust` passes with 0 failing tests (any pending-milestone `#[ignore]` integration stubs are reported transparently).
+7. For UI/UX changes, verify against `tests/manual/UI_CHECKLIST.md` and `tests/manual/VIDEO_RANKING_TESTS.md` in `pnpm tauri dev`.
 
-### Planned Additional Gates (As Modules Are Added)
-- `pnpm lint` and `pnpm test` (`vitest`) once linting and frontend test tooling are installed.
-- SQLite migration/backup tests, SVG overlay parity checks, and local FFmpeg export verification.
+### Planned Additional Gates (Upcoming Milestones)
+- `pnpm lint` once frontend linter is configured.
+- Enabling the remaining ignored Rust integration assertions in `media_import_integration` (Milestone 2) and `rendering_integration` (Milestone 6) as those subsystems land (`database_integration` is now actively passing with 0 ignored tests).
+- Optional Vite-mode Playwright E2E suite once typed IPC mocks are established.

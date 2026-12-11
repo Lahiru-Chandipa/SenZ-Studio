@@ -2,8 +2,8 @@
 
 **SenZ Studio** is a professional, local-first, offline-capable macOS desktop video editor purpose-built for creating **ranking-style videos**, designed on a modular NLE architecture that scales into a general-purpose desktop video editor.
 
-> **Project Status:** **Milestone 1, Step 2 — Main Application Shell & Navigation Complete.**  
-> The Tauri 2 + React + Vite + TypeScript + Tailwind CSS desktop application shell, persistent sidebar navigation, Home Creative Tools dashboard, Coming Soon routes, and Video Ranking workspace layout are implemented and verified on macOS. Hybrid SQLite persistence, media import, timeline editing, and FFmpeg rendering are not yet implemented; see [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Project Status:** **Milestone 1, Step 3 — Hybrid SQLite Database Foundation Complete.**  
+> The Tauri 2 + React + Vite + TypeScript + Tailwind CSS desktop shell, unified `tests/` suite, and non-blocking `rusqlite` (`bundled`) hybrid SQLite layer (`app.db` + per-project `<ProjectDir>/project.db`, migrations, repositories, and online backups) are implemented and verified. Typed IPC commands, Project Hub UI wiring, media import, timeline editing, and FFmpeg rendering are next; see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ---
 
@@ -44,27 +44,44 @@ SenZ-Studio/
 ├── scripts/                    # Developer & build helper scripts
 ├── index.html                  # Vite HTML entry point
 ├── package.json                # pnpm workspace manifest & scripts
-├── tsconfig.json               # Strict TypeScript configuration
+├── tsconfig.json               # Strict TypeScript configuration (src + frontend tests)
 ├── vite.config.ts              # Vite + React + Tailwind v4 configuration
+├── vitest.config.ts            # Vitest + jsdom + v8 coverage configuration
 ├── src/                        # React + TypeScript frontend
 │   ├── main.tsx                # React 19 mount entry point
 │   ├── app/                    # App, AppShell, collapsible Sidebar, data-driven navigation.ts
 │   ├── components/ui/          # Button, Badge, Card, PageHeader, ToggleSwitch, SliderBar
 │   ├── features/               # Home Creative Tools grid, Coming Soon view, Video Ranking editor
 │   └── styles/tokens.css       # Deep midnight creative-editor tokens & Tailwind v4 theme
+├── tests/                      # Unified frontend, backend, integration, fixture & manual test suite
+│   ├── unit/                   # Frontend (Vitest) & backend (Cargo) unit tests
+│   ├── integration/            # Database, media-import, and rendering Cargo integration harnesses
+│   ├── e2e/workflows/          # Planned E2E workflow notes (Playwright deferred on macOS WKWebView)
+│   ├── fixtures/               # Tiny deterministic PNG/WAV fixtures & lavfi video recipe
+│   └── manual/                 # UI, Video Ranking, and URL/Local Media Import checklists
 └── src-tauri/                  # Tauri 2 + Rust native backend
-    ├── Cargo.toml              # Rust crate manifest
+    ├── Cargo.toml              # Rust crate manifest + [[test]] targets into ../tests/
     ├── tauri.conf.json         # Tauri window, bundle & CSP configuration
     ├── capabilities/           # Scoped Tauri 2 capability manifests
-    └── src/                    # Rust entry points (main.rs, lib.rs)
+    ├── migrations/             # Forward-only SQLite migrations (global/ and project/)
+    └── src/                    # Rust entry points, error.rs, domain/ & hybrid db/ layer
 ```
 
-### Active Development Commands
+### Active Development & Test Commands
 
 ```bash
-pnpm install        # Install frontend dependencies
-pnpm typecheck      # Run TypeScript strict typecheck (tsc --noEmit)
-pnpm tauri dev      # Launch Vite dev server + native macOS Tauri window
+pnpm install                  # Install frontend dependencies
+pnpm typecheck                # Run TypeScript strict typecheck (tsc --noEmit)
+pnpm build                    # Typecheck + production Vite bundle
+pnpm tauri dev                # Launch Vite dev server + native macOS Tauri window
+
+pnpm test                     # Run complete test suite (frontend + Rust)
+pnpm test:frontend            # Run Vitest frontend unit & component tests
+pnpm test:frontend:watch      # Run Vitest in watch mode
+pnpm test:frontend:coverage   # Run Vitest with v8 coverage report
+pnpm test:backend             # Run Rust backend unit tests
+pnpm test:integration         # Run Rust database/media-import/rendering integration suites
+pnpm test:rust                # Run full Cargo test suite
 ```
 
 ---

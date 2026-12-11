@@ -47,24 +47,25 @@ To preserve SenZ Studio's local-first, zero-infrastructure guarantee, the follow
 - `vite` (`8.4.2`), `@vitejs/plugin-react` (`6.3.1`)
 - `typescript` (`7.0.2`), `@types/react` (`19.3.3`), `@types/react-dom` (`19.3.0`)
 - `tailwindcss` (`4.3.5`), `@tailwindcss/vite` (`4.3.5`)
+- `vitest` (`5.1.2`), `@vitest/coverage-v8` (`5.1.2`), `@testing-library/react` (`16.3.3`), `@testing-library/jest-dom` (`8.0.0`), `@testing-library/user-event` (`14.6.15`), `jsdom` (`31.1.0`) — Frontend unit, component, and coverage testing (`devDependencies`)
 
 #### Backend (`src-tauri/Cargo.toml`, Rust `1.100.1` / Edition `2024`)
 - `tauri` (`2.13.0`), `tauri-build` (`2.8.0`)
 - `tauri-plugin-log` (`2`), `log` (`0.4`)
 - `serde` (`1.0` with `derive`), `serde_json` (`1.0`)
+- `rusqlite` (`0.32.1`, `features = ["bundled", "backup"]`) — Embedded SQLite 3 with deterministic bundled engine and online backup API
+- `thiserror` (`2`) — Structured `AppError` definitions
+- `tokio` (`1`, `rt-multi-thread`, `sync`, `macros`) — Non-blocking `spawn_blocking` isolation for SQLite and future media/render workers
+- `uuid` (`1`, `v4`, `serde`) — Stable UUID identifiers
+- `chrono` (`0.4`, `clock`, `std`, `serde`) — ISO-8601 UTC audit timestamps
 
 ### Planned Libraries (Not Yet Added)
 #### Frontend (`pnpm`)
-- `zustand`, `zod` (Milestone 1 Step 3+)
-- `@tauri-apps/plugin-dialog`, `@tauri-apps/plugin-fs` (Milestone 1 Step 3+ / Milestone 2)
-- `vitest`, `@testing-library/react`, `jsdom` — Unit and UI component tests
+- `zustand`, `zod` (Milestone 1 Step 4)
+- `@tauri-apps/plugin-dialog`, `@tauri-apps/plugin-fs` (Milestone 1 Step 4 / Milestone 2)
 
 #### Backend (`Cargo.toml`)
 - `tauri-plugin-dialog`, `tauri-plugin-fs`
-- `rusqlite` (`features = ["bundled", "backup"]`) — Approved embedded SQLite integration with deterministic bundled engine and online backup API
-- `thiserror` — Ergonomic structured `AppError` definitions
-- `tokio` — Async coordination and `spawn_blocking` offloading for SQLite, FFprobe, and FFmpeg
-- `uuid` — Stable UUID identifiers for projects, tracks, items, and media assets
 - `sha2` — Fast partial content hashing for media asset fingerprinting and relinking
 - *Proposed for Milestone 2 URL Download Manager (not yet installed; pending approval):* `reqwest` (streaming TLS HTTPS client with custom redirect & DNS resolver policy), `url` (strict URL parsing), `tokio-util` (`CancellationToken` for cancellable URL imports).
 - *Overlay Rasterization Candidate (to evaluate in Milestone 5):* Pure-Rust SVG rasterizer (`resvg` / `usvg`) vs. alternative rasterization strategy—not locked until empirical parity & throughput testing.

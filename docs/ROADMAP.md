@@ -23,16 +23,21 @@
 - Built reusable UI primitives (`src/components/ui/`: `Button`, `Badge`, `Card`, `PageHeader`, `ToggleSwitch`, `SliderBar`).
 - Implemented data-driven navigation (`src/app/navigation.ts`, `useAppNavigation.ts` with hash sync), collapsible persistent left sidebar (`216px`/`64px`), reference-aligned Home `Creative Tools` 3-column dashboard with category pills and offline CSS/SVG artwork, dedicated Coming Soon pages, and the continuous Video Ranking editor workspace (`RankingTitleSection`, `GeneralSettingsSection`, `PlaybackOrderSection`, collapsible `RankingClipCard` with dual URL + Local File `ClipImportSection` + pure client-side URL capability recognition, 6 underline tabs & trimming timeline, dashed `Add More Video`, `Save as Draft` / `Generate Video Ranking`, and fixed right-side `Preview` panel).
 
-### Step 3+: Core Infrastructure, Hybrid SQLite & Project Persistence *(Next)*
+- Implemented unified `tests/` infrastructure: Vitest (`5.1.2`) + React Testing Library + v8 coverage (`tests/unit/frontend/`), Cargo `[[test]]` backend unit & integration suites (`tests/unit/backend/`, `tests/integration/{database,media-import,rendering}/`), tiny synthetic fixtures (`tests/fixtures/`), E2E readiness notes (`tests/e2e/workflows/`), and manual QA / URL import test specifications (`tests/manual/`).
+
+### Step 3: SQLite Database Foundation *(Completed)*
+- Added `rusqlite` (`0.32.1`, `bundled` + `backup`), `thiserror`, `tokio`, `uuid`, and `chrono` to `src-tauri/Cargo.toml`.
+- Implemented structured `AppError` (`src-tauri/src/error.rs`) with `rusqlite::Error` mapping (`DbBusy`, `AssetInUse`, `DbConstraintViolation`, `DbCorrupt`, `UnsupportedSchemaVersion`, `DbClosed`, `BackupFailed`).
+- Implemented shared SQLite runtime (`src-tauri/src/db/connection.rs`, `migrations.rs`) enforcing `PRAGMA foreign_keys = ON`, `WAL`, `NORMAL`, `busy_timeout = 5000`, `BEGIN IMMEDIATE` transactions, `wal_checkpoint(TRUNCATE)` on close, online backup & restore (`rusqlite::backup::Backup`), and automatic pre-migration backup on upgrades.
+- Implemented non-blocking (`tokio::task::spawn_blocking`) `GlobalDb` (`app.db` + `migrations/global/0001_global_init.sql`), `ProjectDb` (`<ProjectDir>/project.db` + `migrations/project/0001_project_init.sql` including `ranking_configs`, `ranking_clips`, `media_assets`, `import_jobs`, `tracks`, `timeline_items`, `transitions`, `export_jobs`), typed repositories (`global_repo.rs`, `project_repo.rs`), and `DatabaseManager` wired into Tauri app state with clean exit shutdown.
+- Verified with 14 Rust unit & SQLite integration tests covering init, migrations, repeated open, commit/rollback, FK restrict/cascade, close/reopen persistence, backup/restore, concurrent async access, and invalid/corrupt path handling.
+
+### Step 4: Typed IPC Contracts, Zod/Zustand & Project Hub Persistence *(Next)*
 - Verify provisional **macOS 13+** compatibility requirements across Tauri 2 WebKit, `rusqlite` (`bundled`), and Rust build targets.
-- Add `AppError`, `vitest`, `zod`, `zustand`, and scoped Tauri plugins (`dialog`, `fs`).
-- Implement non-blocking **`rusqlite` (`bundled`)** database layer:
-  - `GlobalDb` (`app.db` + `migrations/global/0001_global_init.sql`)
-  - `ProjectDb` (`<ProjectDir>/project.db` + `migrations/project/0001_project_init.sql` including `media_assets` provenance columns and `import_jobs`)
-  - Explicit `BEGIN IMMEDIATE` transactions, `wal_checkpoint(TRUNCATE)` on close, and online SQLite backup snapshots in `<ProjectDir>/backups/`.
-- Build typed IPC layer (`src/lib/ipc/`) + Zod schemas (`src/lib/schemas/`).
-- Implement **Project Hub**: create structured `<ProjectDir>` (9:16, 16:9, 1:1 presets, 30/60fps), list recent projects from `app.db`, open/close/switch projects cleanly, trigger backup, and delete project.
-- **Exit Criteria:** User can launch SenZ Studio offline, create/reopen/switch/backup/delete projects cleanly without blocking the UI thread, and navigate into the editor workspace.
+- Add `zod`, `zustand`, and scoped Tauri plugins (`dialog`, `fs`).
+- Build thin `#[tauri::command]` handlers (`src-tauri/src/commands/`) delegating to `DatabaseManager`, plus typed frontend IPC (`src/lib/ipc/`) and Zod schemas (`src/lib/schemas/`).
+- Wire **Project Hub / Library** and Video Ranking `Save as Draft` / `Recently Created` actions to live `GlobalDb` & `ProjectDb` persistence.
+- **Exit Criteria:** User can launch SenZ Studio offline, create/reopen/switch/backup/delete projects cleanly from the UI without blocking the main thread, and persist Video Ranking drafts across restarts.
 
 ---
 

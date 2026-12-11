@@ -62,7 +62,7 @@ Rust database modules never call `.unwrap()` or `.expect()`. Errors map determin
 
 ---
 
-## 3. Global Database Schema (`app.db` — Planned `0001_global_init.sql`)
+## 3. Global Database Schema (`app.db` — Implemented `0001_global_init.sql`)
 
 ### 3.1 `schema_migrations`
 - `version` (`INTEGER PRIMARY KEY`), `name` (`TEXT NOT NULL`), `applied_at` (`TEXT NOT NULL`)
@@ -98,10 +98,10 @@ Key-value settings table for application-level preferences.
 
 ---
 
-## 4. Per-Project Database Schema (`project.db` — Planned `0001_project_init.sql`)
+## 4. Per-Project Database Schema (`project.db` — Implemented `0001_project_init.sql`)
 
 ```text
-project_config (1 row)
+project_config (1 row) ──< (0..1) ranking_configs ──< (0..N) ranking_clips >── (0..1) media_assets
 import_jobs (0..N) ──> (0..1) media_assets
 media_assets (1) ──< (0..N) timeline_items >── (1) tracks
                                    │
@@ -176,6 +176,42 @@ Tracks URL and local import job lifecycle, progress persistence, failures, and r
 | `finished_at` | `TEXT` | `NULL` |
 
 Index: `idx_import_jobs_status_updated ON import_jobs(status, updated_at DESC)`.
+
+### 4.3.2 `ranking_configs`
+Project-level Video Ranking workspace configuration (`Video Ranking Title`, `General Setting`, and `Playback Order`).
+
+| Column | Type | Constraints / Notes |
+| :--- | :--- | :--- |
+| `id` | `TEXT` | `PRIMARY KEY` (UUID) |
+| `project_id` | `TEXT` | `NOT NULL UNIQUE REFERENCES project_config(id) ON DELETE CASCADE` |
+| `title_text` | `TEXT` | `NOT NULL DEFAULT ''` |
+| `title_style_json` | `TEXT` | `NOT NULL DEFAULT '{"schemaVersion":1}'` (font, size, bold/italic, align, color, stroke, drag title) |
+| `video_height_percent` | `INTEGER` | `NOT NULL DEFAULT 80 CHECK (video_height_percent >= 10 AND video_height_percent <= 100)` |
+| `background_color` | `TEXT` | `NOT NULL DEFAULT '#2B2A2A'` |
+| `enable_caption` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (enable_caption IN (0, 1))` |
+| `custom_playback_order` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (custom_playback_order IN (0, 1))` |
+| `playback_mode` | `TEXT` | `NOT NULL DEFAULT 'manual' CHECK (playback_mode IN ('manual', 'shuffle'))` |
+| `updated_at` | `TEXT` | `NOT NULL` |
+
+### 4.3.3 `ranking_clips`
+Ordered Video Ranking clip cards linked to external or URL-acquired `media_assets`.
+
+| Column | Type | Constraints / Notes |
+| :--- | :--- | :--- |
+| `id` | `TEXT` | `PRIMARY KEY` (UUID) |
+| `ranking_config_id` | `TEXT` | `NOT NULL REFERENCES ranking_configs(id) ON DELETE CASCADE` |
+| `rank_number` | `INTEGER` | `NOT NULL CHECK (rank_number >= 1)` |
+| `playback_order` | `INTEGER` | `NOT NULL CHECK (playback_order >= 0)` |
+| `media_asset_id` | `TEXT` | `NULL REFERENCES media_assets(id) ON DELETE RESTRICT` |
+| `start_us` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (start_us >= 0)` |
+| `end_us` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (end_us >= start_us)` |
+| `volume` | `REAL` | `NOT NULL DEFAULT 1.0 CHECK (volume >= 0.0 AND volume <= 2.0)` |
+| `title_text` | `TEXT` | `NOT NULL DEFAULT ''` |
+| `properties_json` | `TEXT` | `NOT NULL DEFAULT '{"schemaVersion":1}'` (number appearance, size/position, voiceover, animation/transition, SFX) |
+| `created_at` | `TEXT` | `NOT NULL` |
+| `updated_at` | `TEXT` | `NOT NULL` |
+
+Index: `idx_ranking_clips_playback_order ON ranking_clips(ranking_config_id, playback_order ASC)`.
 
 ### 4.4 `tracks`
 Ordered timeline lanes.

@@ -108,15 +108,15 @@ SenZ-Studio/
 │   ├── stores/                  # (planned) Zustand stores + Undo/Redo command history
 │   └── lib/                     # (planned) ipc/, schemas/, time/, composition/
 └── src-tauri/                   # Rust Backend (Tauri 2)
-    ├── Cargo.toml               # Rust crate manifest
+    ├── Cargo.toml               # Rust crate manifest + [[test]] targets into ../tests/
     ├── tauri.conf.json          # Window, bundle & CSP configuration
     ├── capabilities/            # Tauri 2 least-privilege capability manifests
-    ├── migrations/              # (planned) global/ and project/ SQLite migrations
+    ├── migrations/              # Forward-only SQLite migrations (global/0001_*.sql, project/0001_*.sql)
     └── src/
-        ├── main.rs / lib.rs     # App initialization & Tauri plugin registration
-        ├── error.rs             # (planned) Unified AppError serialized to IPC
-        ├── domain/              # (planned) Core Rust structs, composition model, time math
-        ├── db/                  # (planned) Non-blocking rusqlite managers (GlobalDb, ProjectDb)
+        ├── main.rs / lib.rs     # App initialization, Tauri state (DatabaseManager) & shutdown hooks
+        ├── error.rs             # Unified AppError serialized to IPC + rusqlite error mapping
+        ├── domain/              # Core Rust structs (project, ranking, media, timeline) & time validators
+        ├── db/                  # Non-blocking rusqlite managers (GlobalDb, ProjectDb, DatabaseManager), repos, migrations & backups
         ├── media/               # (planned) import/ (provider registry, adapters, download mgr), ffprobe, caches
         ├── render/              # (planned) RenderPlan compiler, SVG rasterizer, FFmpeg runner
         └── commands/            # (planned) Thin #[tauri::command] entrypoints per domain

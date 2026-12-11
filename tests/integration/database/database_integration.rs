@@ -1,0 +1,721 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use chrono::Utc;
+use rusqlite::Connection;
+use senz_studio_lib::db::connection::open_configured_connection;
+use senz_studio_lib::db::migrations::{Migration, apply_migrations, current_schema_version};
+use senz_studio_lib::db::{DatabaseManager, GlobalDb, ProjectDb, global_repo, project_repo};
+use senz_studio_lib::domain::project::{
+    ImportJob, MediaAsset, ProjectConfig, ProjectRegistryEntry, RankingClip, TimelineItem, Track,
+};
+use senz_studio_lib::domain::time::RationalFps;
+use senz_studio_lib::error::AppError;
+use uuid::Uuid;
+
+static WORKSPACE_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+struct IsolatedDbWorkspace {
+    root: PathBuf,
+}
+
+impl IsolatedDbWorkspace {
+    fn new(name: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = WORKSPACE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "senz_studio_db_int_{name}_{}_{nanos}_{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create isolated database test workspace");
+        Self { root }
+    }
+
+    fn path(&self) -> &Path {
+        &self.root
+    }
+}
+
+impl Drop for IsolatedDbWorkspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn sample_project_config(name: &str) -> ProjectConfig {
+    let now = Utc::now().to_rfc3339();
+    ProjectConfig {
+        id: Uuid::new_v4().to_string(),
+        name: name.to_string(),
+        width: 1080,
+        height: 1920,
+        fps: RationalFps { num: 30, den: 1 },
+        background_color: "#000000".to_string(),
+        settings_json: r#"{"schemaVersion":1,"snap":true}"#.to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+    }
+}
+
+fn sample_media_asset(id: &str, path: &str) -> MediaAsset {
+    MediaAsset {
+        id: id.to_string(),
+        kind: "video".to_string(),
+        display_name: "clip-01.mp4".to_string(),
+        storage_mode: "external".to_string(),
+        source_type: "local_file".to_string(),
+        source_url: None,
+        source_provider: None,
+        file_path: path.to_string(),
+        file_size_bytes: 1_048_576,
+        content_hash: "sha256:abcdef0123456789".to_string(),
+        duration_us: Some(7_000_000),
+        width: Some(1080),
+        height: Some(1920),
+        fps_num: Some(30),
+        fps_den: Some(1),
+        has_audio: true,
+        codec_name: Some("h264".to_string()),
+        thumbnail_path: None,
+        waveform_path: None,
+        proxy_path: None,
+        is_missing: false,
+        imported_at: Utc::now().to_rfc3339(),
+    }
+}
+
+#[test]
+fn hybrid_project_directory_layout_can_be_provisioned_in_isolation() {
+    let workspace = IsolatedDbWorkspace::new("layout");
+    let project_dir = workspace.path().join("sample-project");
+    fs::create_dir_all(project_dir.join("assets/imported")).expect("create assets/imported dir");
+    fs::create_dir_all(project_dir.join("backups")).expect("create backups dir");
+
+    assert!(project_dir.join("assets/imported").is_dir());
+    assert!(project_dir.join("backups").is_dir());
+}
+
+#[tokio::test]
+async fn global_db_initializes_pragmas_migrations_settings_and_registry() {
+    let ws = IsolatedDbWorkspace::new("global_init");
+    let db_path = ws.path().join("app.db");
+    let global = GlobalDb::open_at(&db_path).await.expect("open global db");
+
+    assert_eq!(global.schema_version().await.expect("version"), 1);
+
+    // Verify required PRAGMAs on active connection
+    let (fk, journal_mode, busy_timeout): (i64, String, i64) = global
+        .with_conn(|conn| {
+            let fk: i64 = conn.query_row("PRAGMA foreign_keys;", [], |r| r.get(0))?;
+            let jm: String = conn.query_row("PRAGMA journal_mode;", [], |r| r.get(0))?;
+            let bt: i64 = conn.query_row("PRAGMA busy_timeout;", [], |r| r.get(0))?;
+            Ok((fk, jm, bt))
+        })
+        .await
+        .expect("query pragmas");
+
+    assert_eq!(fk, 1);
+    assert_eq!(journal_mode.to_lowercase(), "wal");
+    assert_eq!(busy_timeout, 5_000);
+
+    // Settings CRUD
+    global
+        .set_setting("theme".to_string(), r#""midnight""#.to_string())
+        .await
+        .expect("set setting");
+    let setting = global
+        .get_setting("theme".to_string())
+        .await
+        .expect("get setting")
+        .expect("setting exists");
+    assert_eq!(setting.value_json, r#""midnight""#);
+
+    // Invalid JSON setting is rejected
+    let invalid_json = global
+        .set_setting("broken".to_string(), "{not json".to_string())
+        .await;
+    assert!(matches!(invalid_json, Err(AppError::Serialization(_))));
+
+    // Registry ordering by last_opened_at DESC
+    let older = ProjectRegistryEntry {
+        id: "proj-1".to_string(),
+        name: "Older Project".to_string(),
+        project_dir: ws.path().join("proj-1").to_string_lossy().into_owned(),
+        width: 1080,
+        height: 1920,
+        fps: RationalFps { num: 30, den: 1 },
+        duration_us: 15_000_000,
+        preview_thumb_path: None,
+        last_opened_at: "2026-12-10T10:00:00Z".to_string(),
+        created_at: "2026-12-10T09:00:00Z".to_string(),
+        updated_at: "2026-12-10T10:00:00Z".to_string(),
+    };
+    let newer = ProjectRegistryEntry {
+        id: "proj-2".to_string(),
+        name: "Newer Project".to_string(),
+        project_dir: ws.path().join("proj-2").to_string_lossy().into_owned(),
+        width: 1920,
+        height: 1080,
+        fps: RationalFps { num: 60, den: 1 },
+        duration_us: 30_000_000,
+        preview_thumb_path: Some("thumb.jpg".to_string()),
+        last_opened_at: "2026-12-11T12:00:00Z".to_string(),
+        created_at: "2026-12-11T11:00:00Z".to_string(),
+        updated_at: "2026-12-11T12:00:00Z".to_string(),
+    };
+
+    global.upsert_project(older).await.expect("upsert older");
+    global.upsert_project(newer).await.expect("upsert newer");
+
+    let recent = global
+        .list_recent_projects(Some(10))
+        .await
+        .expect("list recent");
+    assert_eq!(recent.len(), 2);
+    assert_eq!(recent[0].id, "proj-2");
+    assert_eq!(recent[1].id, "proj-1");
+
+    // Touch older so it becomes most recent
+    global
+        .touch_project_last_opened("proj-1".to_string(), "2026-12-12T00:00:00Z".to_string())
+        .await
+        .expect("touch proj-1");
+    let recent_after = global
+        .list_recent_projects(Some(1))
+        .await
+        .expect("list top 1");
+    assert_eq!(recent_after.len(), 1);
+    assert_eq!(recent_after[0].id, "proj-1");
+
+    global.close().await.expect("close global db");
+    // Querying after close fails cleanly with AppError::DbClosed
+    assert!(matches!(
+        global.list_settings().await,
+        Err(AppError::DbClosed)
+    ));
+}
+
+#[tokio::test]
+async fn project_db_initializes_structured_dir_ranking_records_and_persists_across_reopen() {
+    let ws = IsolatedDbWorkspace::new("project_lifecycle");
+    let global = GlobalDb::open_at(ws.path().join("app.db"))
+        .await
+        .expect("open global");
+    let manager = DatabaseManager::new(global);
+
+    let project_dir = ws.path().join("top-3-weather");
+    let cfg = sample_project_config("Top 3 Weather");
+    let project_id = cfg.id.clone();
+
+    let project_db = manager
+        .create_project(&project_dir, cfg)
+        .await
+        .expect("create project");
+
+    // Verify structured directory & manifest
+    assert!(project_dir.join("project.db").is_file());
+    assert!(project_dir.join("project.json").is_file());
+    assert!(project_dir.join("assets/imported").is_dir());
+    assert!(project_dir.join("backups").is_dir());
+    assert_eq!(project_db.schema_version().await.expect("schema v1"), 1);
+
+    // Update ranking config & insert media asset + 2 ranking clips
+    let mut ranking_cfg = project_db
+        .get_ranking_config(project_id.clone())
+        .await
+        .expect("load ranking cfg")
+        .expect("default ranking cfg exists");
+    ranking_cfg.title_text = "Ranking the Top 3 Moments".to_string();
+    ranking_cfg.custom_playback_order = true;
+    project_db
+        .upsert_ranking_config(ranking_cfg.clone())
+        .await
+        .expect("update ranking cfg");
+
+    let asset = sample_media_asset("asset-1", "/tmp/external-clip-1.mp4");
+    project_db
+        .upsert_media_asset(asset.clone())
+        .await
+        .expect("upsert asset");
+
+    let now = Utc::now().to_rfc3339();
+    let clip_1 = RankingClip {
+        id: "clip-1".to_string(),
+        ranking_config_id: ranking_cfg.id.clone(),
+        rank_number: 1,
+        playback_order: 1,
+        media_asset_id: Some(asset.id.clone()),
+        start_us: 500_000,
+        end_us: 6_500_000,
+        volume: 0.85,
+        title_text: "Storm Peak".to_string(),
+        properties_json:
+            r#"{"schemaVersion":1,"position":{"top":0,"right":0,"left":0,"bottom":0}}"#.to_string(),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    let clip_2 = RankingClip {
+        id: "clip-2".to_string(),
+        ranking_config_id: ranking_cfg.id.clone(),
+        rank_number: 2,
+        playback_order: 0,
+        media_asset_id: None,
+        start_us: 0,
+        end_us: 4_000_000,
+        volume: 1.0,
+        title_text: "Runner Up".to_string(),
+        properties_json: r#"{"schemaVersion":1}"#.to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+    };
+
+    project_db
+        .upsert_ranking_clip(clip_1)
+        .await
+        .expect("insert clip 1");
+    project_db
+        .upsert_ranking_clip(clip_2)
+        .await
+        .expect("insert clip 2");
+
+    // Reorder playback: clip-1 first, clip-2 second
+    project_db
+        .reorder_ranking_clips(vec!["clip-1".to_string(), "clip-2".to_string()])
+        .await
+        .expect("reorder clips");
+
+    // Close active project (WAL checkpoint + drop connection) and reopen
+    manager
+        .close_active_project()
+        .await
+        .expect("close active project");
+    assert!(manager.active_project().await.is_none());
+
+    // Repeated open & initialization must be idempotent and preserve all state
+    let reopened = manager
+        .open_project(&project_dir)
+        .await
+        .expect("reopen project");
+    assert_eq!(reopened.schema_version().await.expect("version"), 1);
+
+    let loaded_cfg = reopened
+        .get_ranking_config(project_id.clone())
+        .await
+        .expect("get ranking cfg")
+        .expect("exists");
+    assert_eq!(loaded_cfg.title_text, "Ranking the Top 3 Moments");
+    assert!(loaded_cfg.custom_playback_order);
+
+    let clips = reopened
+        .list_ranking_clips(loaded_cfg.id)
+        .await
+        .expect("list clips");
+    assert_eq!(clips.len(), 2);
+    assert_eq!(clips[0].id, "clip-1");
+    assert_eq!(clips[0].playback_order, 0);
+    assert_eq!(clips[0].start_us, 500_000);
+    assert_eq!(clips[0].end_us, 6_500_000);
+    assert_eq!(clips[1].id, "clip-2");
+    assert_eq!(clips[1].playback_order, 1);
+
+    let registered = manager
+        .global()
+        .get_project(project_id)
+        .await
+        .expect("lookup registry")
+        .expect("project registered");
+    assert_eq!(registered.name, "Top 3 Weather");
+
+    manager.shutdown().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn transaction_commit_and_rollback_preserve_atomicity() {
+    let ws = IsolatedDbWorkspace::new("tx_atomicity");
+    let global = GlobalDb::open_at(ws.path().join("app.db"))
+        .await
+        .expect("open global");
+
+    // 1. Committed multi-step write persists both settings
+    global
+        .with_write_tx(|tx| {
+            global_repo::set_app_setting(tx, "k1", r#""v1""#)?;
+            global_repo::set_app_setting(tx, "k2", r#""v2""#)?;
+            Ok(())
+        })
+        .await
+        .expect("commit tx");
+
+    assert!(
+        global
+            .get_setting("k1".to_string())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        global
+            .get_setting("k2".to_string())
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // 2. Failing multi-step write rolls back earlier insert completely
+    let rollback_result: Result<(), AppError> = global
+        .with_write_tx(|tx| {
+            global_repo::set_app_setting(tx, "k3_should_rollback", r#""temp""#)?;
+            Err(AppError::Validation("simulated failure".to_string()))
+        })
+        .await;
+
+    assert!(matches!(rollback_result, Err(AppError::Validation(_))));
+    assert!(
+        global
+            .get_setting("k3_should_rollback".to_string())
+            .await
+            .expect("query after rollback")
+            .is_none()
+    );
+
+    global.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn foreign_key_constraints_enforce_restrict_and_cascade_rules() {
+    let ws = IsolatedDbWorkspace::new("fk_constraints");
+    let project_dir = ws.path().join("fk-project");
+    let cfg = sample_project_config("FK Project");
+    let project_id = cfg.id.clone();
+
+    let project_db = ProjectDb::create_in_dir(&project_dir, cfg)
+        .await
+        .expect("create project");
+
+    let ranking_cfg = project_db
+        .get_ranking_config(project_id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // 1. Inserting a ranking clip referencing a non-existent media_asset fails FK check
+    let now = Utc::now().to_rfc3339();
+    let bad_clip = RankingClip {
+        id: "bad-clip".to_string(),
+        ranking_config_id: ranking_cfg.id.clone(),
+        rank_number: 1,
+        playback_order: 0,
+        media_asset_id: Some("missing-asset-id".to_string()),
+        start_us: 0,
+        end_us: 1_000_000,
+        volume: 1.0,
+        title_text: String::new(),
+        properties_json: r#"{"schemaVersion":1}"#.to_string(),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    let fk_err = project_db.upsert_ranking_clip(bad_clip).await;
+    assert!(matches!(fk_err, Err(AppError::DbConstraintViolation(_))));
+
+    // 2. Deleting a media_asset still referenced by timeline_items / ranking_clips returns AssetInUse
+    let asset = sample_media_asset("asset-referenced", "/tmp/video.mp4");
+    project_db
+        .upsert_media_asset(asset.clone())
+        .await
+        .expect("insert asset");
+
+    let track = Track {
+        id: "track-v1".to_string(),
+        kind: "video".to_string(),
+        name: "Video 1".to_string(),
+        order_index: 0,
+        is_muted: false,
+        is_solo: false,
+        is_locked: false,
+        is_hidden: false,
+        created_at: now.clone(),
+    };
+    project_db.insert_track(track).await.expect("insert track");
+
+    let item = TimelineItem {
+        id: "item-1".to_string(),
+        track_id: "track-v1".to_string(),
+        media_asset_id: Some(asset.id.clone()),
+        item_kind: "video_clip".to_string(),
+        label: "Intro".to_string(),
+        start_us: 0,
+        duration_us: 3_000_000,
+        source_in_us: 0,
+        source_out_us: 3_000_000,
+        volume: 1.0,
+        fade_in_us: 0,
+        fade_out_us: 0,
+        is_muted: false,
+        properties_json: r#"{"schemaVersion":1}"#.to_string(),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    project_db
+        .insert_timeline_item(item)
+        .await
+        .expect("insert timeline item");
+
+    let delete_err = project_db.delete_media_asset(asset.id.clone()).await;
+    assert!(matches!(delete_err, Err(AppError::AssetInUse(_))));
+
+    // 3. Import job ON DELETE SET NULL + Track ON DELETE CASCADE allow clean asset deletion afterward
+    let job = ImportJob {
+        id: "job-1".to_string(),
+        source_kind: "local_file".to_string(),
+        source_input: "/tmp/video.mp4".to_string(),
+        provider_id: None,
+        status: "completed".to_string(),
+        bytes_downloaded: 1_048_576,
+        total_bytes: Some(1_048_576),
+        media_asset_id: Some(asset.id.clone()),
+        error_code: None,
+        error_message: None,
+        created_at: now.clone(),
+        updated_at: now.clone(),
+        finished_at: Some(now),
+    };
+    project_db
+        .upsert_import_job(job)
+        .await
+        .expect("insert import job");
+
+    project_db
+        .with_write_tx(|tx| {
+            tx.execute("DELETE FROM tracks WHERE id = ?1;", ["track-v1"])?;
+            Ok(())
+        })
+        .await
+        .expect("delete track (cascades timeline_items)");
+
+    assert!(
+        project_db
+            .delete_media_asset(asset.id.clone())
+            .await
+            .expect("delete unreferenced asset")
+    );
+
+    project_db.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn backup_creation_and_restoration_recovers_exact_state() {
+    let ws = IsolatedDbWorkspace::new("backup_restore");
+    let project_dir = ws.path().join("backup-project");
+    let cfg = sample_project_config("Backup Project");
+    let project_id = cfg.id.clone();
+
+    let project_db = ProjectDb::create_in_dir(&project_dir, cfg)
+        .await
+        .expect("create project");
+
+    // Seed original asset & ranking title
+    let asset = sample_media_asset("asset-original", "/tmp/original.mp4");
+    project_db
+        .upsert_media_asset(asset)
+        .await
+        .expect("insert original asset");
+
+    let mut ranking_cfg = project_db
+        .get_ranking_config(project_id.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    ranking_cfg.title_text = "Original Saved Title".to_string();
+    project_db
+        .upsert_ranking_config(ranking_cfg.clone())
+        .await
+        .expect("save original title");
+
+    // Create online SQLite backup in <ProjectDir>/backups/
+    let backup_path = project_db.create_backup().await.expect("create backup");
+    assert!(backup_path.is_file());
+    assert!(backup_path.starts_with(project_dir.join("backups")));
+
+    // Mutate live database destructively
+    ranking_cfg.title_text = "Accidental Overwrite".to_string();
+    project_db
+        .upsert_ranking_config(ranking_cfg)
+        .await
+        .expect("overwrite title");
+    project_db
+        .delete_media_asset("asset-original".to_string())
+        .await
+        .expect("delete original asset");
+    assert!(project_db.list_media_assets().await.unwrap().is_empty());
+
+    // Restore from backup and verify original state returns completely
+    project_db
+        .restore_from_backup(&backup_path)
+        .await
+        .expect("restore backup");
+
+    let restored_cfg = project_db
+        .get_ranking_config(project_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored_cfg.title_text, "Original Saved Title");
+
+    let restored_assets = project_db.list_media_assets().await.unwrap();
+    assert_eq!(restored_assets.len(), 1);
+    assert_eq!(restored_assets[0].id, "asset-original");
+
+    // Attempting to restore from a corrupt non-SQLite file must fail cleanly
+    let bad_backup = ws.path().join("corrupt.db");
+    fs::write(&bad_backup, b"not a valid sqlite database file").expect("write junk file");
+    let corrupt_err = project_db.restore_from_backup(&bad_backup).await;
+    assert!(matches!(corrupt_err, Err(AppError::BackupFailed(_))));
+
+    project_db.close().await.expect("close");
+}
+
+#[test]
+fn migration_version_tracking_supports_upgrades_pre_backup_and_rejects_future_versions() {
+    let ws = IsolatedDbWorkspace::new("migrations_versioning");
+    let db_path = ws.path().join("versioned.db");
+    let backup_dir = ws.path().join("backups");
+
+    let mut conn = open_configured_connection(&db_path).expect("open conn");
+
+    let v1 = [Migration {
+        version: 1,
+        name: "0001_initial",
+        sql: "CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT NULL);",
+    }];
+
+    assert_eq!(
+        apply_migrations(&mut conn, &v1, Some(&backup_dir)).expect("apply v1"),
+        1
+    );
+    // Repeated initialization is idempotent
+    assert_eq!(
+        apply_migrations(&mut conn, &v1, Some(&backup_dir)).expect("re-apply v1"),
+        1
+    );
+    conn.execute("INSERT INTO items (id, label) VALUES (1, 'alpha');", [])
+        .expect("seed v1 row");
+
+    // Upgrade v1 -> v2 triggers automatic pre-migration backup in backup_dir
+    let v2 = [
+        v1[0],
+        Migration {
+            version: 2,
+            name: "0002_add_notes",
+            sql: "ALTER TABLE items ADD COLUMN notes TEXT NOT NULL DEFAULT '';",
+        },
+    ];
+    assert_eq!(
+        apply_migrations(&mut conn, &v2, Some(&backup_dir)).expect("apply v2"),
+        2
+    );
+    assert_eq!(current_schema_version(&conn).expect("check v2"), 2);
+
+    let backups: Vec<PathBuf> = fs::read_dir(&backup_dir)
+        .expect("read backup dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(
+        backups.len(),
+        1,
+        "Expected automatic pre-migration backup on v1 -> v2 upgrade"
+    );
+
+    // Opening a v2 database with an older v1 binary returns UnsupportedSchemaVersion
+    let err = apply_migrations(&mut conn, &v1, Some(&backup_dir));
+    assert!(matches!(
+        err,
+        Err(AppError::UnsupportedSchemaVersion {
+            found: 2,
+            supported: 1
+        })
+    ));
+}
+
+#[tokio::test]
+async fn concurrent_async_reads_and_writes_succeed_without_blocking_or_loss() {
+    let ws = IsolatedDbWorkspace::new("concurrent_access");
+    let global = GlobalDb::open_at(ws.path().join("app.db"))
+        .await
+        .expect("open global");
+
+    let mut handles = Vec::new();
+    for idx in 0..16_u32 {
+        let db = global.clone();
+        handles.push(tokio::spawn(async move {
+            let key = format!("worker_key_{idx}");
+            let value = format!(r#"{{"worker":{idx}}}"#);
+            db.set_setting(key.clone(), value.clone()).await?;
+            let read_back = db.get_setting(key).await?;
+            assert_eq!(read_back.map(|s| s.value_json), Some(value));
+            Ok::<(), AppError>(())
+        }));
+    }
+
+    for handle in handles {
+        handle
+            .await
+            .expect("task join")
+            .expect("concurrent db op succeeded");
+    }
+
+    let all_settings = global.list_settings().await.expect("list settings");
+    assert_eq!(all_settings.len(), 16);
+    global.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn invalid_paths_and_corrupt_files_return_structured_errors() {
+    let ws = IsolatedDbWorkspace::new("invalid_paths");
+
+    // 1. Empty path
+    assert!(matches!(
+        GlobalDb::open_at(PathBuf::new()).await,
+        Err(AppError::InvalidPath(_))
+    ));
+
+    // 2. Existing directory passed as SQLite file path
+    assert!(matches!(
+        GlobalDb::open_at(ws.path()).await,
+        Err(AppError::InvalidPath(_))
+    ));
+
+    // 3. Opening non-existent project directory
+    assert!(matches!(
+        ProjectDb::open_in_dir(ws.path().join("does-not-exist")).await,
+        Err(AppError::InvalidPath(_))
+    ));
+
+    // 4. Opening corrupt file as SQLite database
+    let corrupt_path = ws.path().join("corrupt.db");
+    fs::write(&corrupt_path, b"corrupted non-sqlite header bytes").expect("write corrupt file");
+    assert!(matches!(
+        GlobalDb::open_at(&corrupt_path).await,
+        Err(AppError::DbCorrupt(_))
+    ));
+
+    // 5. Verify direct project_repo returns NotFound on missing reorder clip ID
+    let project_dir = ws.path().join("missing-clip-project");
+    let project_db = ProjectDb::create_in_dir(&project_dir, sample_project_config("P"))
+        .await
+        .expect("create");
+    let missing_err = project_db
+        .with_write_tx(|tx| project_repo::reorder_ranking_clips(tx, &["nonexistent".to_string()]))
+        .await;
+    assert!(matches!(missing_err, Err(AppError::NotFound(_))));
+
+    // Verify helper handles raw rusqlite Connection open error cleanly
+    assert!(Connection::open(ws.path()).is_err());
+
+    project_db.close().await.expect("close");
+}
