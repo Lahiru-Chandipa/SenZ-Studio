@@ -105,7 +105,6 @@ export type AssignMediaToRankingClipInput = z.infer<
 export const ImportAndAssignSlotInputSchema = z.object({
   clip_id: z.string().trim().min(1, "Ranking slot ID cannot be empty."),
   allowed_kinds: z.array(MediaKindSchema).min(1).optional(),
-  candidate_path: z.string().trim().min(1).optional(),
 });
 export type ImportAndAssignSlotInput = z.infer<typeof ImportAndAssignSlotInputSchema>;
 

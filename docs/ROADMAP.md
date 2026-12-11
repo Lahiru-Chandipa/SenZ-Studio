@@ -80,13 +80,40 @@
 - Hardened `ProjectDb::create_in_dir` and `DatabaseManager::create_project` / `open_project` to initialize new projects before closing an active project, provision `<ProjectDir>/assets/` + `assets/imported/` + `backups/` even when zero media are imported, and clean up partial folders on failure.
 - Added atomic `ProjectDb::save_complete_ranking_draft`, `DatabaseManager::rollback_created_project`, `ProjectService::create_project_from_ranking_draft`, and thin `#[tauri::command] create_project_from_ranking_draft`: clicking **Save as Draft** with no active project opens an inline project naming/creation form, creates the project, SHA-256-deduplicates and registers referenced local media, commits all global settings and ranking slots in one `BEGIN IMMEDIATE` transaction, switches to the new active project, and rolls back cleanly (preserving the frontend temporary draft) on any error. Clicking **Save as Draft** when a project is already active continues to save directly via `save_project_draft`.
 
-### Remaining Stages *(Next — Gated)*
-- **Stage 5 (Next):** Optional secure streaming direct HTTPS media downloader (`MediaDownloadManager` with `reqwest` `rustls` + `stream`, SSRF/DNS IP pinning, per-hop redirect validation, size limits, timeouts, `CancellationToken`, `.part` cleanup, magic-byte + `ffprobe` verification, atomic finalization).
-- **Stage 6:** Complete Milestone 2 verification, progress/cancellation UX polish, and manual QA sign-off.
+### Remaining Stages *(Deferred — Gated)*
+- **Stage 5 (Deferred):** Optional secure streaming direct HTTPS media downloader (`MediaDownloadManager` with `reqwest` `rustls` + `stream`, SSRF/DNS IP pinning, per-hop redirect validation, size limits, timeouts, `CancellationToken`, `.part` cleanup, magic-byte + `ffprobe` verification, atomic finalization).
+- **Stage 6 (Deferred):** Complete URL-import verification and manual QA sign-off.
 
 ---
 
-## Milestone 3: Multi-Track Timeline, Shared Composition Core & Clip Editing
+## Milestone 3: Video Preview & Playback *(In Progress — Prioritized Core Workflow)*
+**Goal:** Deliver secure local media playback, interactive Clip Monitor controls, and a live 9:16 Main Ranking Preview for the selected ranking slot without exposing arbitrary filesystem access.
+
+### Stage 1: Secure Local Media Playback Transport *(Completed & Security-Hardened)*
+- Implemented Rust `MediaPlaybackRegistry` and custom asynchronous Tauri 2 URI scheme protocol (`senzmedia://localhost/<grant_id>`) in `src-tauri/src/media/playback.rs` (zero new Cargo dependencies).
+- Closed all Stage 1 security audit findings:
+  - Enforced native Finder (`NSOpenPanel`) as the sole frontend IPC authorization path (removed frontend path bypasses from `import_local_media_files`, `import_and_assign_media_to_ranking_clip`, `relink_media_asset`, removed grant minting from `validate_local_media_paths`, and verified `create_project_from_ranking_draft` media paths against active Finder-issued `TemporaryDraft` grants).
+  - Enforced RFC 9110 HTTP semantics (`HEAD` without `Range` always `200 OK` with full `Content-Length`, images `<= 32 MiB` return `200 OK`, case-insensitive `bytes=` `Range` returns bounded `206` `<= 2 MiB`, oversized non-Range `GET` returns `413 Payload Too Large` with `Accept-Ranges: bytes` and zero unsolicited `206`).
+  - Added trusted-origin CORS derived from Tauri runtime config (`http://localhost:1420` dev / `tauri://localhost` prod, never `*`), `Vary: Origin`, `Access-Control-Expose-Headers`, `"main"` webview label checks, unexpected-origin `403` rejection, and deliberate absent-Origin allowance for native WKWebView media elements.
+  - Closed file-access TOCTOU windows using single-handle validation + macOS `O_NOFOLLOW | O_NONBLOCK` + pre-read and post-read `fstat` (`size`, `mtime`, `dev`, `ino`, `ctime`), revoked stale `TemporaryDraft` grants on project open/create, enforced `active_project_id.is_none()` under write lock for draft grants, revoked project grants before `close_project` SQLite shutdown, propagated relink grant errors, and enforced exact `senzmedia://localhost/<64-hex>` URI parsing.
+- Recorded approved Milestone 3 architectural decisions: custom opaque `senzmedia://` protocol (Option A), native WKWebView playback with honest unsupported-preview fallback for `MKV` / unsupported `WebM` codecs & deferred FFmpeg proxies (Option A), and selected ranking slot as Main Preview target with deferred sequential Play All (Option A).
+- Added strict Zod schemas (`src/lib/schemas/playback.ts`) and typed IPC wrappers (`src/lib/ipc/playback.ts`), keeping `capabilities/default.json` at minimal `core:default` and narrowing `tauri.conf.json` CSP to `senzmedia:`. *(Live macOS WKWebView playback verification begins in Stage 2.)*
+
+### Stage 2: Clip Monitor Controls *(Completed — Pending Live macOS WKWebView Runtime Verification)*
+- Added `src/stores/playbackStore.ts` (`usePlaybackStore`) coordinating the currently selected ranking slot and single active playback stream across ranking cards.
+- Added `src/features/video-ranking/useMediaPlaybackSource.ts` resolving only Rust-issued opaque `senzmedia://localhost/<grant_id>` descriptors through `resolveProjectMediaPlaybackSource` / `resolveTemporaryDraftPlaybackSource`, discarding stale in-flight responses when selection, asset, project scope, or mount state changes.
+- Extracted modular `src/features/video-ranking/ClipMonitorPlayer.tsx` wired into `RankingClipCard.tsx` and `VideoRankingPage.tsx` (preserving exact screenshot layout and keeping the right-side Main Preview panel untouched for Stage 3):
+  - Native HTML `<video>` / `<img>` / `<audio>` playback using `senzmedia://` URLs (zero raw filesystem paths in DOM).
+  - Working Play/Pause, interactive progress seek bar + trimming-timeline playhead needle & click-to-seek, tabular current time / total duration readouts, mute/unmute, native `[0.0, 1.0]` volume synchronization (preserving `0%–200%` slot gain for future export/optional Web Audio boost), trim boundary (`start_us`/`end_us`) enforcement, fullscreen toggle, loading/buffering/missing/replaced/unsupported-preview (`MKV`/codec) and revoked-grant error + Retry states, and deterministic cleanup (`pause()`, `removeAttribute("src")`, `load()`) on source change or unmount.
+- Verified with 5 automated frontend tests in `tests/unit/frontend/clipMonitorPlayer.test.tsx`; actual live macOS WKWebView `AVFoundation` playback (`MP4`/`MOV` seeking, audio, grant revocation) requires manual verification in `pnpm tauri dev`.
+
+### Upcoming Milestone 3 Stages *(Gated)*
+- **Stage 3 (Next):** Main 9:16 Ranking Preview foundation for the selected ranking slot (background color, video height, ranking title, rank badge, clip title, `Size & Position`, synchronized transport).
+- **Stage 4:** Cross-workflow playback synchronization, verification, and manual macOS QA sign-off.
+
+---
+
+## Milestone 4: Multi-Track Timeline, Shared Composition Core & Clip Editing *(Planned)*
 **Goal:** Arrange, trim, split, and organize clips on a timeline backed by the canonical shared composition model and Undo/Redo.
 - Implement integer microsecond (`i64`) timebase utilities (`src/lib/time/` and Rust `domain/time`) and rational FPS frame snapping.
 - Define canonical shared composition data structures (`src/lib/composition/` mirrored in Rust `src-tauri/src/domain/composition`) for tracks, transforms, animations, and transitions.

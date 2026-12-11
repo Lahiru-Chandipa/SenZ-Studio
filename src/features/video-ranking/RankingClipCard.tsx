@@ -1,17 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ChevronDown,
   ChevronUp,
-  Clapperboard,
-  Film,
-  Image,
-  Maximize,
-  MoreVertical,
-  Music,
-  Play,
   Trash2,
   Volume2,
 } from "lucide-react";
@@ -19,8 +11,6 @@ import { Badge } from "../../components/ui/Badge";
 import { SliderBar } from "../../components/ui/SliderBar";
 import {
   formatDurationSecondsUs,
-  formatMediaAssetSummary,
-  formatTimecodeUs,
   type MediaAsset,
 } from "../../lib/schemas/media";
 import {
@@ -32,6 +22,7 @@ import {
 import { useDraftRankingStore } from "../../stores/draftRankingStore";
 import { useProjectStore } from "../../stores/projectStore";
 import { ClipImportSection, type ClipSelectedMedia } from "./ClipImportSection";
+import { ClipMonitorPlayer } from "./ClipMonitorPlayer";
 import { RankingClipConfigTabs } from "./RankingClipConfigTabs";
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -60,30 +51,6 @@ function buildTimelineTicks(totalUs: number): string[] {
     ticks.push(formatDurationSecondsUs(tickUs));
   }
   return ticks;
-}
-
-function MonitorKindIcon({ kind }: { kind: MediaAsset["kind"] }) {
-  if (kind === "video") {
-    return (
-      <Film
-        className="h-5 w-5 text-[var(--accent-primary-bright)]"
-        strokeWidth={1.65}
-        aria-hidden="true"
-      />
-    );
-  }
-  if (kind === "image") {
-    return (
-      <Image
-        className="h-5 w-5 text-[var(--track-ranking)]"
-        strokeWidth={1.65}
-        aria-hidden="true"
-      />
-    );
-  }
-  return (
-    <Music className="h-5 w-5 text-[var(--track-audio)]" strokeWidth={1.65} aria-hidden="true" />
-  );
 }
 
 interface SlotDraftState {
@@ -116,6 +83,10 @@ function draftFromClip(clip: RankingClip | null): SlotDraftState {
 interface RankingClipCardProps {
   rankNumber: number;
   defaultExpanded?: boolean;
+  /** True when this slot is the active selected slot driving the Clip Monitor */
+  isSelected?: boolean;
+  /** Active persisted project ID (null in project-less temporary draft mode) */
+  projectId?: string | null;
   /** Ranking slot record (persisted project slot OR temporary draft slot) */
   clip?: RankingClip | null;
   /** True when editing in an unsaved project-less temporary draft session */
@@ -127,6 +98,7 @@ interface RankingClipCardProps {
   canMoveUp?: boolean;
   canMoveDown?: boolean;
   canDelete?: boolean;
+  onSelect?: () => void;
   onMoveUp?: () => void;
   onMoveDown?: () => void;
   onDelete?: () => void;
@@ -136,6 +108,8 @@ interface RankingClipCardProps {
 export function RankingClipCard({
   rankNumber,
   defaultExpanded = true,
+  isSelected = true,
+  projectId = null,
   clip = null,
   isTemporarySession = false,
   assignedAsset = null,
@@ -143,6 +117,7 @@ export function RankingClipCard({
   canMoveUp = false,
   canMoveDown = false,
   canDelete = false,
+  onSelect,
   onMoveUp,
   onMoveDown,
   onDelete,
@@ -159,6 +134,9 @@ export function RankingClipCard({
   const [tempSelectedMedia, setTempSelectedMedia] = useState<ClipSelectedMedia | null>(null);
   const [draft, setDraft] = useState<SlotDraftState>(() => draftFromClip(clip));
   const [trimValidationError, setTrimValidationError] = useState<string | null>(null);
+  const [playheadUs, setPlayheadUs] = useState<number>(0);
+
+  const seekHandlerRef = useRef<((targetUs: number) => void) | null>(null);
 
   const isDirtyRef = useRef(false);
   const lastSlotMediaKeyRef = useRef<string>(
@@ -276,12 +254,6 @@ export function RankingClipCard({
   const parsedStartUs = parseSecondsToUs(draft.startSecText) ?? clip?.start_us ?? 0;
   const parsedEndUs = parseSecondsToUs(draft.endSecText) ?? clip?.end_us ?? 0;
 
-  const activeDurationUs = isPersisted
-    ? assignedAsset
-      ? Math.max(0, parsedEndUs - parsedStartUs) || (assignedAsset.duration_us ?? parsedEndUs)
-      : 0
-    : (tempSelectedMedia?.duration_us ?? 0);
-
   const sourceTotalUs = isPersisted
     ? assignedAsset
       ? assignedAsset.kind === "image"
@@ -299,6 +271,10 @@ export function RankingClipCard({
     isPersisted && assignedAsset && sourceTotalUs > 0
       ? Math.max(startPercent, Math.min(100, (parsedEndUs / sourceTotalUs) * 100))
       : 100;
+  const playheadPercent =
+    isPersisted && assignedAsset && sourceTotalUs > 0
+      ? Math.max(0, Math.min(100, (playheadUs / sourceTotalUs) * 100))
+      : 0;
 
   const endAtDisplay = isPersisted
     ? formatDurationSecondsUs(parsedEndUs)
@@ -306,23 +282,46 @@ export function RankingClipCard({
       ? formatDurationSecondsUs(tempSelectedMedia.duration_us)
       : "0.0s";
 
-  const monitorTimecode =
-    (isPersisted && assignedAsset) || (!isPersisted && tempSelectedMedia?.duration_us)
-      ? `0:00 / ${formatTimecodeUs(activeDurationUs)}`
-      : "0:00 / 0:00";
-
   const headerControlsDisabled = !isPersisted || isGlobalMutating || isSlotBusy;
+
+  const handleTimelineSeekClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (!assignedAsset || sourceTotalUs <= 0) {
+      return;
+    }
+    if (!isSelected) {
+      onSelect?.();
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) {
+      return;
+    }
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    const targetUs = Math.round(ratio * sourceTotalUs);
+    seekHandlerRef.current?.(targetUs);
+  };
 
   return (
     <article
       aria-label={`Video Rank ${rankNumber}`}
-      className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-panel)]"
+      className={[
+        "rounded-[12px] border bg-[var(--bg-panel)] transition-colors",
+        isSelected && expanded
+          ? "border-[var(--accent-primary-border)]"
+          : "border-[var(--border-subtle)]",
+      ].join(" ")}
     >
       {/* Card Header matching Screenshots 2 & 4 */}
       <div className="flex items-center justify-between gap-2 px-4 py-3">
         <button
           type="button"
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={() => {
+            const next = !expanded;
+            setExpanded(next);
+            if (next) {
+              onSelect?.();
+            }
+          }}
           aria-expanded={expanded}
           className="flex min-w-0 cursor-pointer items-center gap-2 rounded-[6px] py-0.5 pr-2 text-left text-[12.5px] font-semibold text-[var(--text-primary)] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]"
         >
@@ -404,80 +403,21 @@ export function RankingClipCard({
           />
 
           {/* Centered Compact Clip Monitor matching Screenshot 5 */}
-          <div
-            aria-label={`Video Rank ${rankNumber} clip monitor`}
-            className={[
-              "mx-auto flex aspect-[16/10] w-full max-w-[300px] flex-col justify-between overflow-hidden rounded-[8px] border bg-[#06080f] shadow-inner",
-              assignedAsset?.is_missing
-                ? "border-[var(--track-ranking-border)]"
-                : "border-[var(--border-subtle)]",
-            ].join(" ")}
-          >
-            <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-4 text-center">
-              {isPersisted && assignedAsset ? (
-                <>
-                  {assignedAsset.is_missing ? (
-                    <AlertTriangle
-                      className="h-5 w-5 text-[var(--track-ranking)]"
-                      strokeWidth={1.7}
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <MonitorKindIcon kind={assignedAsset.kind} />
-                  )}
-                  <span className="max-w-full truncate text-[11.5px] font-medium text-[var(--text-primary)]">
-                    {assignedAsset.display_name}
-                  </span>
-                  {assignedAsset.is_missing ? (
-                    <Badge tone="ranking">Missing File</Badge>
-                  ) : (
-                    <span className="font-mono-code max-w-full truncate text-[10px] text-[var(--text-secondary)]">
-                      {formatMediaAssetSummary(assignedAsset)}
-                    </span>
-                  )}
-                </>
-              ) : !isPersisted && tempSelectedMedia ? (
-                <>
-                  <Clapperboard
-                    className="h-5 w-5 text-[var(--accent-primary-bright)]"
-                    strokeWidth={1.6}
-                    aria-hidden="true"
-                  />
-                  <span className="max-w-full truncate text-[11px] font-medium text-[var(--text-secondary)]">
-                    {tempSelectedMedia.display_name}
-                  </span>
-                  <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
-                    {tempSelectedMedia.summary}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Clapperboard
-                    className="h-5 w-5 text-[var(--text-muted)]"
-                    strokeWidth={1.6}
-                    aria-hidden="true"
-                  />
-                  <span className="max-w-full truncate text-[11px] font-medium text-[var(--text-secondary)]">
-                    No clip loaded
-                  </span>
-                  <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
-                    Clip info · — × —
-                  </span>
-                </>
-              )}
-            </div>
-            <div className="flex items-center justify-between gap-2 bg-black/55 px-2.5 py-1.5 text-[var(--text-muted)]">
-              <div className="flex items-center gap-2">
-                <Play className="h-3 w-3" strokeWidth={1.7} aria-hidden="true" />
-                <span className="font-mono-code text-[10px]">{monitorTimecode}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Volume2 className="h-3 w-3" strokeWidth={1.7} aria-hidden="true" />
-                <Maximize className="h-3 w-3" strokeWidth={1.7} aria-hidden="true" />
-                <MoreVertical className="h-3 w-3" strokeWidth={1.7} aria-hidden="true" />
-              </div>
-            </div>
-          </div>
+          <ClipMonitorPlayer
+            rankNumber={rankNumber}
+            clipId={clip?.id ?? null}
+            isSelected={isSelected}
+            isTemporarySession={isTemporarySession}
+            projectId={projectId}
+            assignedAsset={isPersisted ? assignedAsset : null}
+            fallbackSelectedMedia={!isPersisted ? tempSelectedMedia : null}
+            startUs={parsedStartUs}
+            endUs={parsedEndUs}
+            volumePercent={isPersisted ? draft.volumePercent : 100}
+            {...(onSelect ? { onSelectSlot: onSelect } : {})}
+            onPlayheadChange={setPlayheadUs}
+            seekHandlerRef={seekHandlerRef}
+          />
 
           {/* Start at / End at + Volume controls row matching Screenshot 5 */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -625,7 +565,13 @@ export function RankingClipCard({
               ))}
             </div>
 
-            <div className="relative mx-3 h-[48px]">
+            <div
+              onClick={handleTimelineSeekClick}
+              className={[
+                "relative mx-3 h-[48px]",
+                isPersisted && assignedAsset ? "cursor-pointer" : "",
+              ].join(" ")}
+            >
               {isPersisted && assignedAsset ? (
                 <div
                   aria-hidden="true"
@@ -634,6 +580,14 @@ export function RankingClipCard({
                     left: `${startPercent}%`,
                     width: `${Math.max(1, endPercent - startPercent)}%`,
                   }}
+                />
+              ) : null}
+
+              {isPersisted && assignedAsset && isSelected ? (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-0 bottom-0 z-10 w-[2px] -translate-x-1/2 bg-[var(--playhead-color)]"
+                  style={{ left: `${playheadPercent}%` }}
                 />
               ) : null}
 

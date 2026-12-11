@@ -39,6 +39,15 @@ pub enum MediaFormat {
     Flac,
 }
 
+/// Whether macOS WKWebView (`AVFoundation`) natively previews this container/format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativePreviewSupport {
+    Supported,
+    Partial,
+    Unsupported,
+}
+
 impl MediaFormat {
     pub const fn kind(self) -> MediaKind {
         match self {
@@ -79,6 +88,55 @@ impl MediaFormat {
             Self::Aac => "AAC",
             Self::M4a => "M4A",
             Self::Flac => "FLAC",
+        }
+    }
+
+    /// Strict MIME type allowlist derived exclusively from validated `MediaFormat`.
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            Self::Mp4 => "video/mp4",
+            Self::Mov => "video/quicktime",
+            Self::Mkv => "video/x-matroska",
+            Self::Webm => "video/webm",
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Webp => "image/webp",
+            Self::Mp3 => "audio/mpeg",
+            Self::Wav => "audio/wav",
+            Self::Aac => "audio/aac",
+            Self::M4a => "audio/mp4",
+            Self::Flac => "audio/flac",
+        }
+    }
+
+    /// Declares native macOS WKWebView preview capability for this container.
+    /// FFmpeg export remains supported for all imported formats regardless of preview capability.
+    pub const fn native_preview_support(self) -> NativePreviewSupport {
+        match self {
+            Self::Mp4
+            | Self::Mov
+            | Self::Png
+            | Self::Jpeg
+            | Self::Webp
+            | Self::Mp3
+            | Self::Wav
+            | Self::Aac
+            | Self::M4a
+            | Self::Flac => NativePreviewSupport::Supported,
+            Self::Webm => NativePreviewSupport::Partial,
+            Self::Mkv => NativePreviewSupport::Unsupported,
+        }
+    }
+
+    pub const fn native_preview_note(self) -> Option<&'static str> {
+        match self {
+            Self::Mkv => Some(
+                "MKV containers cannot be previewed natively in macOS WKWebView. Media metadata is saved and local FFmpeg export remains supported.",
+            ),
+            Self::Webm => Some(
+                "WebM preview support depends on the stream codec in macOS WKWebView. If preview fails, metadata remains saved for local FFmpeg export.",
+            ),
+            _ => None,
         }
     }
 }

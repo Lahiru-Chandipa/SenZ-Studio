@@ -5,8 +5,30 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mockInvoke = vi.fn();
 const mockIsTauri = vi.fn();
 
+const TEST_PLAYBACK_GRANT_ID = "b".repeat(64);
+
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: (...args: unknown[]) => mockInvoke(...args),
+  invoke: (cmd: string, ...args: unknown[]) => {
+    if (cmd === "resolve_media_playback_source") {
+      const payload = (args[0] as { input?: { scope?: string } } | undefined)?.input;
+      const scope = payload?.scope === "project" ? "project" : "temporary_draft";
+      return Promise.resolve({
+        status: "ready",
+        url: `senzmedia://localhost/${TEST_PLAYBACK_GRANT_ID}`,
+        grant_id: TEST_PLAYBACK_GRANT_ID,
+        scope,
+        kind: "video",
+        format: "mp4",
+        mime_type: "video/mp4",
+        file_size_bytes: 2_621_440,
+        native_preview_support: "supported",
+        unsupported_reason: null,
+        error_code: null,
+        error_message: null,
+      });
+    }
+    return mockInvoke(cmd, ...args);
+  },
   isTauri: () => mockIsTauri(),
 }));
 

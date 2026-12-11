@@ -118,7 +118,6 @@ export type LocalMediaImportOutcome = z.infer<typeof LocalMediaImportOutcomeSche
 export const ImportLocalMediaInputSchema = z.object({
   multiple: z.boolean().optional(),
   allowed_kinds: z.array(MediaKindSchema).min(1).optional(),
-  paths: z.array(z.string().min(1)).min(1).optional(),
 });
 export type ImportLocalMediaInput = z.infer<typeof ImportLocalMediaInputSchema>;
 

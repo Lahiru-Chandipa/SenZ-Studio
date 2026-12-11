@@ -52,7 +52,7 @@ To preserve SenZ Studio's local-first, zero-infrastructure guarantee, the follow
 - `vitest` (`5.1.2`), `@vitest/coverage-v8` (`5.1.2`), `@testing-library/react` (`16.3.3`), `@testing-library/jest-dom` (`8.0.0`), `@testing-library/user-event` (`14.6.15`), `jsdom` (`31.1.0`) — Frontend unit, component, and coverage testing (`devDependencies`)
 
 #### Backend (`src-tauri/Cargo.toml`, Rust `1.100.1` / Edition `2024`)
-- `tauri` (`2.13.0`), `tauri-build` (`2.8.0`)
+- `tauri` (`2.13.0`, including `register_asynchronous_uri_scheme_protocol` + `tauri::http` for the scoped `senzmedia://` local media streaming protocol — zero extra protocol crates required), `tauri-build` (`2.8.0`)
 - `tauri-plugin-log` (`2`), `log` (`0.4`)
 - `serde` (`1.0` with `derive`), `serde_json` (`1.0`)
 - `rusqlite` (`0.32.1`, `features = ["bundled", "backup"]`) — Embedded SQLite 3 with deterministic bundled engine and online backup API

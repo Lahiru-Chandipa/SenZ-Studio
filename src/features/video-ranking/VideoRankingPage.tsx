@@ -7,6 +7,7 @@ import { isTauriRuntime } from "../../lib/ipc/client";
 import type { MediaAsset } from "../../lib/schemas/media";
 import { formatFpsLabel, type CreateProjectInput } from "../../lib/schemas/project";
 import { useDraftRankingStore } from "../../stores/draftRankingStore";
+import { usePlaybackStore } from "../../stores/playbackStore";
 import { useProjectStore } from "../../stores/projectStore";
 import { CreateProjectForm } from "../projects/CreateProjectForm";
 import { GeneralSettingsSection } from "./GeneralSettingsSection";
@@ -58,6 +59,11 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
   const reorderDraftSlots = useDraftRankingStore((s) => s.reorderSlots);
   const deleteDraftSlot = useDraftRankingStore((s) => s.deleteSlot);
   const resetDraft = useDraftRankingStore((s) => s.resetDraft);
+
+  const selectedClipId = usePlaybackStore((s) => s.selectedClipId);
+  const selectClip = usePlaybackStore((s) => s.selectClip);
+  const clearPlaybackForClip = usePlaybackStore((s) => s.clearPlaybackForClip);
+  const resetPlayback = usePlaybackStore((s) => s.resetPlayback);
 
   const isTemporarySession = activeProject === null;
 
@@ -144,7 +150,19 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
     return [...raw].sort((a, b) => a.rank_number - b.rank_number);
   }, [activeProject, draftClips, isTemporarySession]);
 
+  const effectiveSelectedClipId = useMemo(() => {
+    if (selectedClipId && currentClips.some((clip) => clip.id === selectedClipId)) {
+      return selectedClipId;
+    }
+    return currentClips[0]?.id ?? null;
+  }, [currentClips, selectedClipId]);
+
+  useEffect(() => {
+    resetPlayback();
+  }, [activeProjectId, resetPlayback]);
+
   const handleCloseActiveProject = async () => {
+    resetPlayback();
     const closed = await closeProject();
     if (closed) {
       resetDraft();
@@ -177,6 +195,7 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
   };
 
   const handleDeleteSlot = (clipId: string) => {
+    clearPlaybackForClip(clipId);
     if (isTemporarySession) {
       deleteDraftSlot(clipId);
       return;
@@ -224,7 +243,8 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
     const created = await saveTemporaryDraftAsProject(payload);
     if (created) {
       // Only clear temporary draft AFTER SQLite persistence succeeds!
-      resetDraft();
+      // Rust already revoked temporary draft grants during project promotion.
+      resetDraft({ revokeGrants: false });
       setShowSaveDraftModal(false);
     }
   };
@@ -366,6 +386,8 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
                   key={clip.id}
                   rankNumber={clip.rank_number}
                   defaultExpanded={index === 0}
+                  isSelected={clip.id === effectiveSelectedClipId}
+                  projectId={activeProjectId}
                   clip={clip}
                   isTemporarySession={isTemporarySession}
                   assignedAsset={
@@ -375,6 +397,7 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
                   canMoveUp={index > 0}
                   canMoveDown={index < currentClips.length - 1}
                   canDelete={currentClips.length > 1}
+                  onSelect={() => selectClip(clip.id)}
                   onMoveUp={() => void handleMoveSlotRank(index, -1)}
                   onMoveDown={() => void handleMoveSlotRank(index, 1)}
                   onDelete={() => handleDeleteSlot(clip.id)}

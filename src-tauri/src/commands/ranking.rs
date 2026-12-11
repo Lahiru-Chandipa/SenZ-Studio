@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use serde::Deserialize;
 use tauri::{AppHandle, State};
 
@@ -9,6 +7,7 @@ use crate::error::{AppError, AppResult};
 use crate::media::ffprobe::MediaMetadataService;
 use crate::media::format::MediaKind;
 use crate::media::local_import::{self, LocalImportPolicy};
+use crate::media::playback::MediaPlaybackRegistry;
 use crate::services::{
     ImportAndAssignSlotOutcome, ProjectService, RankingService, ReorderRankingClipsInput,
     UpdateRankingClipInput,
@@ -21,12 +20,12 @@ pub struct AssignMediaToSlotInput {
     pub media_asset_id: Option<String>,
 }
 
-/// Request payload for `import_and_assign_media_to_ranking_clip`.
+/// Request payload for `import_and_assign_media_to_ranking_clip`
+/// (always selects files via native macOS Finder dialog).
 #[derive(Debug, Clone, Deserialize)]
 pub struct ImportAndAssignSlotInput {
     pub clip_id: String,
     pub allowed_kinds: Option<Vec<MediaKind>>,
-    pub candidate_path: Option<String>,
 }
 
 async fn require_active_project_db(project_service: &ProjectService) -> AppResult<ProjectDb> {
@@ -76,43 +75,53 @@ pub async fn import_and_assign_media_to_ranking_clip(
     app: AppHandle,
     project_service: State<'_, ProjectService>,
     metadata_service: State<'_, MediaMetadataService>,
+    playback_registry: State<'_, MediaPlaybackRegistry>,
     input: ImportAndAssignSlotInput,
 ) -> AppResult<ImportAndAssignSlotOutcome> {
     let project_db = require_active_project_db(&project_service).await?;
 
-    let candidate_path = match input.candidate_path {
-        Some(raw) => PathBuf::from(raw),
-        None => {
-            let picked = local_import::pick_local_media_paths_dialog(
-                &app,
-                false,
-                input.allowed_kinds.as_deref(),
-                Some("Select Media for Ranking Slot"),
-            )
-            .await?;
-            match picked.and_then(|mut list| list.pop()) {
-                Some(path) => path,
-                None => {
-                    return Ok(ImportAndAssignSlotOutcome {
-                        cancelled: true,
-                        imported: Vec::new(),
-                        rejected: Vec::new(),
-                        updated_clip: None,
-                    });
-                }
-            }
-        }
+    let picked = local_import::pick_local_media_paths_dialog(
+        &app,
+        false,
+        input.allowed_kinds.as_deref(),
+        Some("Select Media for Ranking Slot"),
+    )
+    .await?;
+    let Some(candidate_path) = picked.and_then(|mut list| list.pop()) else {
+        return Ok(ImportAndAssignSlotOutcome {
+            cancelled: true,
+            imported: Vec::new(),
+            rejected: Vec::new(),
+            updated_clip: None,
+        });
     };
 
-    RankingService::import_and_assign_local_media_to_slot(
+    let policy = LocalImportPolicy::default();
+    let outcome = RankingService::import_and_assign_local_media_to_slot(
         &project_db,
         &input.clip_id,
         candidate_path,
         input.allowed_kinds,
-        LocalImportPolicy::default(),
+        policy,
         metadata_service.inner(),
     )
-    .await
+    .await?;
+
+    if let Some(cfg) = project_db.get_project_config().await? {
+        for item in &outcome.imported {
+            if let Err(err) = playback_registry
+                .issue_project_asset_grant(&cfg.id, &item.asset, policy)
+                .await
+            {
+                log::warn!(
+                    "Failed to issue playback grant for slot-imported asset '{}': {err}",
+                    item.asset.id
+                );
+            }
+        }
+    }
+
+    Ok(outcome)
 }
 
 #[tauri::command]

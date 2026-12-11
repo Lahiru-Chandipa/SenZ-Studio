@@ -411,12 +411,11 @@ describe("Local media import & FFprobe IPC contracts and UI integration", () => 
     expect(list).toHaveLength(1);
     expect(mockInvoke).toHaveBeenNthCalledWith(2, "list_project_media", {});
 
-    const relinked = await relinkMediaAsset("asset-video-1", "/Users/test/Videos/storm-clip.mp4");
+    const relinked = await relinkMediaAsset("asset-video-1");
     expect(relinked?.is_missing).toBe(false);
     expect(mockInvoke).toHaveBeenNthCalledWith(3, "relink_media_asset", {
       input: {
         asset_id: "asset-video-1",
-        candidate_path: "/Users/test/Videos/storm-clip.mp4",
       },
     });
   });

@@ -11,6 +11,35 @@ use tauri::Manager;
 pub fn run() -> Result<(), tauri::Error> {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol(
+            media::playback::PLAYBACK_PROTOCOL_SCHEME,
+            |ctx, request, responder| {
+                let webview_label = ctx.webview_label().to_string();
+                let Some(registry) = ctx
+                    .app_handle()
+                    .try_state::<media::playback::MediaPlaybackRegistry>()
+                    .map(|state| state.inner().clone())
+                else {
+                    let response = tauri::http::Response::builder()
+                        .status(tauri::http::StatusCode::SERVICE_UNAVAILABLE)
+                        .header(
+                            tauri::http::header::CONTENT_TYPE,
+                            "text/plain; charset=utf-8",
+                        )
+                        .body(b"Media playback registry is not ready.".to_vec())
+                        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
+                    responder.respond(response);
+                    return;
+                };
+
+                tauri::async_runtime::spawn(async move {
+                    let response = registry
+                        .handle_protocol_request_with_context(&webview_label, request)
+                        .await;
+                    responder.respond(response);
+                });
+            },
+        )
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -25,8 +54,15 @@ pub fn run() -> Result<(), tauri::Error> {
             let projects_root = services::ProjectService::default_projects_root(global_db.path())
                 .map_err(|err| std::io::Error::other(err.to_string()))?;
             let db_manager = db::DatabaseManager::new(global_db);
+            let trusted_origin = media::playback::derive_trusted_app_origin(
+                app.config().build.dev_url.as_ref(),
+                cfg!(debug_assertions),
+            );
             app.manage(services::ProjectService::new(db_manager, projects_root));
             app.manage(media::ffprobe::MediaMetadataService::default());
+            app.manage(media::playback::MediaPlaybackRegistry::with_origin(
+                trusted_origin,
+            ));
 
             Ok(())
         })
@@ -44,6 +80,8 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::media::import_local_media_files,
             commands::media::list_project_media,
             commands::media::relink_media_asset,
+            commands::media::resolve_media_playback_source,
+            commands::media::revoke_temporary_playback_grants,
             commands::ranking::list_ranking_clips,
             commands::ranking::add_ranking_clip,
             commands::ranking::assign_media_to_ranking_clip,
@@ -55,12 +93,19 @@ pub fn run() -> Result<(), tauri::Error> {
         .build(tauri::generate_context!())?;
 
     app.run(|app_handle, event| {
-        if let tauri::RunEvent::Exit = event
-            && let Some(project_service) = app_handle.try_state::<services::ProjectService>()
-            && let Err(err) =
-                tauri::async_runtime::block_on(project_service.db_manager().shutdown())
-        {
-            log::error!("Failed to shut down SQLite databases cleanly: {err}");
+        if let tauri::RunEvent::Exit = event {
+            if let Some(playback_registry) =
+                app_handle.try_state::<media::playback::MediaPlaybackRegistry>()
+            {
+                let _ = playback_registry.revoke_active_project();
+                let _ = playback_registry.revoke_temporary_drafts();
+            }
+            if let Some(project_service) = app_handle.try_state::<services::ProjectService>()
+                && let Err(err) =
+                    tauri::async_runtime::block_on(project_service.db_manager().shutdown())
+            {
+                log::error!("Failed to shut down SQLite databases cleanly: {err}");
+            }
         }
     });
 

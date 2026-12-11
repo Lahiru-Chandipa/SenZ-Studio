@@ -1,4 +1,6 @@
 import { create } from "zustand";
+import { isTauriRuntime } from "../lib/ipc/client";
+import { revokeTemporaryPlaybackGrants } from "../lib/ipc/playback";
 import type { MediaAsset, ValidatedLocalMedia } from "../lib/schemas/media";
 import type {
   CreateProjectFromDraftInput,
@@ -110,7 +112,7 @@ export interface DraftRankingState {
   buildCreateProjectPayload: (projectInput: CreateProjectInput) => CreateProjectFromDraftInput;
 
   /** Resets the temporary draft session (call only after persistence succeeds or explicit reset). */
-  resetDraft: () => void;
+  resetDraft: (options?: { revokeGrants?: boolean }) => void;
 }
 
 export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
@@ -317,7 +319,9 @@ export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
     };
   },
 
-  resetDraft: () => {
+  resetDraft: (options) => {
+    const hadTemporaryMedia = get().mediaAssets.length > 0;
+    const shouldRevoke = options?.revokeGrants ?? true;
     nextDraftSlotCounter = 3;
     nextDraftAssetCounter = 1;
     set({
@@ -330,5 +334,10 @@ export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
       mediaAssets: [],
       clips: createInitialDraftClips(),
     });
+    if (hadTemporaryMedia && shouldRevoke && isTauriRuntime()) {
+      void revokeTemporaryPlaybackGrants().catch(() => {
+        // Best-effort revocation when resetting local temporary session.
+      });
+    }
   },
 }));

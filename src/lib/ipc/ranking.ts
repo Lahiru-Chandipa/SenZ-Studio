@@ -56,7 +56,7 @@ export async function assignMediaToRankingClip(
 }
 
 /**
- * Imports a local file into the active project (via native dialog when `candidate_path` is omitted)
+ * Imports a local file via native macOS Finder selection into the active project
  * and assigns the imported or deduplicated asset to the target ranking slot.
  */
 export async function importAndAssignMediaToRankingClip(

@@ -132,7 +132,6 @@ describe("Ranking slot typed IPC wrappers and Zod contracts", () => {
     const importAssign = await importAndAssignMediaToRankingClip({
       clip_id: "clip-1",
       allowed_kinds: ["video", "image"],
-      candidate_path: "/tmp/sample.mp4",
     });
     expect(importAssign.cancelled).toBe(false);
     expect(importAssign.updated_clip?.id).toBe("clip-1");
@@ -140,7 +139,6 @@ describe("Ranking slot typed IPC wrappers and Zod contracts", () => {
       input: {
         clip_id: "clip-1",
         allowed_kinds: ["video", "image"],
-        candidate_path: "/tmp/sample.mp4",
       },
     });
   });

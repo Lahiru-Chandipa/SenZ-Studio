@@ -102,9 +102,9 @@ SenZ Studio supports **two primary media-import workflows** (both surfaced insid
 - Visual waveform rendering on audio clips to assist beat/cue alignment.
 
 ### 4.8 Preview the Composition
-- Real-time / near-real-time preview canvas showing active video/image layers, SVG ranking badges, text, transitions, and mixed audio synchronized to the timeline playhead.
-- Transport controls: Play/Pause (`Space`), Step Frame (`Left`/`Right`), Jump to Start/End, and Loop toggle.
-- Automatic background proxy generation (optional/configurable) for high-bitrate 4K/HEVC source clips so scrubbing remains smooth.
+- Local hardware-decoded preview playback via Rust's scoped `senzmedia://` byte-range streaming protocol (native macOS WKWebView playback for supported `MP4`/`MOV`/images/audio, with an honest unsupported-preview fallback for `MKV` and unsupported `WebM` codecs; FFmpeg proxy transcoding deferred).
+- Milestone 3 implements the interactive **Clip Monitor** for the selected ranking slot (Stage 2: play/pause, seek/scrub, current time & duration in `tabular-nums`, mute/volume capped at native `100%` preview while preserving `0%–200%` export gain, trim boundary enforcement, loading/buffering/missing/replaced/unsupported states, and decoder cleanup on slot change/unmount) followed by the right-side **Main 9:16 Ranking Preview** for the selected slot (Stage 3; sequential Play All and full multi-track timeline preview follow in subsequent milestones).
+- Transport controls: Play/Pause, seek/scrub, trim boundary awareness, volume/mute, fullscreen, and timecode readouts (`tabular-nums`).
 
 ### 4.9 Export the Final Video Locally
 - Export modal with quality presets:

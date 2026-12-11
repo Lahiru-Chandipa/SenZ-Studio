@@ -104,10 +104,10 @@ SenZ-Studio/
 │   │   ├── home/                # HomePage, ToolCard, original offline ToolArtwork
 │   │   ├── projects/            # LibraryPage (Project Hub) & CreateProjectForm
 │   │   ├── coming-soon/         # ComingSoonPage for planned tools and utility sections
-│   │   └── video-ranking/       # VideoRankingPage, RecentlyCreatedDrawer, ProjectMediaStrip (collapsible), ProjectMediaPicker, ClipImportSection, RankingClipCard, RankingClipConfigTabs, PlaybackOrderSection, Preview
+│   │   └── video-ranking/       # VideoRankingPage, RecentlyCreatedDrawer, ProjectMediaStrip (collapsible), ProjectMediaPicker, ClipImportSection, ClipMonitorPlayer, useMediaPlaybackSource, RankingClipCard, RankingClipConfigTabs, PlaybackOrderSection, Preview
 │   ├── styles/tokens.css        # Design tokens & Tailwind CSS v4 theme
-│   ├── stores/                  # Zustand stores (projectStore.ts, draftRankingStore.ts; timeline/undo store planned for M3)
-│   └── lib/                     # ipc/ (typed Tauri wrappers: client, projects, media, ranking), schemas/ (Zod DTOs: time, project, media, ranking); composition/ (planned)
+│   ├── stores/                  # Zustand stores (projectStore.ts, draftRankingStore.ts, playbackStore.ts; timeline/undo store planned for M4)
+│   └── lib/                     # ipc/ (typed Tauri wrappers: client, projects, media, ranking, playback), schemas/ (Zod DTOs: time, project, media, ranking, playback); composition/ (planned)
 └── src-tauri/                   # Rust Backend (Tauri 2)
     ├── Cargo.toml               # Rust crate manifest + [[test]] targets into ../tests/
     ├── tauri.conf.json          # Window, bundle & CSP configuration
@@ -120,7 +120,7 @@ SenZ-Studio/
         ├── db/                  # Non-blocking rusqlite managers (GlobalDb, ProjectDb, DatabaseManager), repos, migrations & backups
         ├── services/            # Application services (ProjectService lifecycle + RankingService slot management & isolation)
         ├── commands/            # Thin #[tauri::command] entrypoints (project.rs, media.rs, ranking.rs)
-        ├── media/               # format.rs, local_import.rs, binary_resolver.rs, ffprobe.rs, hash.rs & persistence.rs (Stages 1–3 active); HTTPS downloader (Stage 5 planned)
+        ├── media/               # format.rs, local_import.rs, binary_resolver.rs, ffprobe.rs, hash.rs, persistence.rs & playback.rs (senzmedia:// scoped protocol); HTTPS downloader (Stage 5 planned)
         └── render/              # (planned) RenderPlan compiler, SVG rasterizer, FFmpeg runner
 ```
 
@@ -193,9 +193,11 @@ SenZ Studio supports two first-class import workflows coordinated by a modular R
 3. A serialized mutation batch is sent via IPC (`timeline_apply_commands`) to Rust.
 4. Rust validates constraints and commits atomically inside a `BEGIN IMMEDIATE` transaction on `project.db` off the UI thread.
 
-### 5.3 Preview Composition Engine
-- **Evaluation:** Given playhead `t` (microseconds), `evaluateCompositionAt(timeline, t)` deterministically computes active visual clips, SVG overlay descriptors (rank badges/text + animation progress `[0.0, 1.0]`), transition blend factors, and audio gains/fades.
-- **Playback:** Hardware-decoded `<video>` elements (via scoped `asset://` URLs), synchronized SVG overlay rendering in the aspect-locked viewport, and Web Audio API mixing (`GainNode`).
+### 5.3 Preview Composition Engine & Scoped Local Playback (`senzmedia://`)
+- **Scoped Playback Transport (Active & Hardened — Milestone 3, Stage 1):** Local media playback streams read-only through a custom asynchronous Tauri 2 protocol (`senzmedia://localhost/<grant_id>`) backed by Rust's `MediaPlaybackRegistry` (`src-tauri/src/media/playback.rs`). Only native Finder (`NSOpenPanel`) selection and verified active-project `media_assets` can authorize new files; Rust enforces exact trusted-origin CORS (`http://localhost:1420` dev / `tauri://localhost` prod, never `*`), main-webview context checks, single-handle `O_NOFOLLOW | O_NONBLOCK` + pre/post-read `fstat` identity validation, RFC 9110 `HEAD` (`200 OK` full `Content-Length`) and bounded `206 Partial Content` (`<= 2 MiB`, `413` on oversized non-Range `GET`, `200 OK` on images `<= 32 MiB`), and immediate grant revocation on project open/create/close, draft reset, or relink. *(Empirical macOS WKWebView `<video>` / Web Audio playback verification begins in Stage 2 once the Clip Monitor UI is wired.)*
+- **Native WKWebView Codec Policy (Approved):** Native WKWebView playback targets `MP4`, `MOV`, images, and audio. Containers/codecs unsupported by macOS WKWebView (`MKV` and unsupported `WebM` codecs) resolve honestly to `unsupported_preview` fallback UI while keeping metadata saved for local FFmpeg export; FFmpeg playback-proxy transcoding is intentionally deferred.
+- **Clip Monitor Controls (Active — Milestone 3, Stage 2):** `ClipMonitorPlayer.tsx` + `useMediaPlaybackSource.ts` + `usePlaybackStore` resolve only the currently selected ranking slot's media via `resolve_media_playback_source` and mount a single native HTML `<video>` / `<img>` / `<audio>` player using the Rust-issued `senzmedia://localhost/<grant_id>` URL. Supports Play/Pause, interactive progress bar + trimming-timeline seeking, tabular timecodes, trim boundary (`start_us`/`end_us`) auto-pause, mute/unmute, native `[0.0, 1.0]` volume synchronization (deferring Web Audio `> 100%` boost until evaluated), loading/buffering/missing/replaced/unsupported-codec states, and explicit media decoder cleanup (`pause()`, `removeAttribute("src")`, `load()`) on slot change or unmount. *(Actual live macOS WKWebView runtime playback verification is pending manual testing in `pnpm tauri dev`.)*
+- **Main Preview Target & Composition Evaluation:** Milestone 3 Stage 3 will wire the right-side 9:16 Main Ranking Preview for the selected ranking slot (deferring sequential Play All and full multi-track timeline evaluation to subsequent milestones).
 
 ### 5.4 Export & Render Pipeline
 1. User clicks **Export** and selects preset (`High`, `Balanced`, `Draft`) and output path.

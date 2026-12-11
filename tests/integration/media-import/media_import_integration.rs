@@ -1160,6 +1160,1196 @@ async fn create_project_from_ranking_draft_rolls_back_completely_on_failure_leav
     service.db_manager().shutdown().await.expect("shutdown");
 }
 
+#[tokio::test]
+async fn playback_protocol_streams_full_partial_head_and_rejects_bad_methods_uris_and_ranges() {
+    use senz_studio_lib::media::playback::{MediaPlaybackRegistry, PlaybackSourceStatus};
+    use tauri::http::{Method, Request, StatusCode, header};
+
+    let ws = IsolatedMediaDir::new("playback-protocol-ranges");
+    let png_path = ws.path().join("frame.png");
+    fs::copy(fixtures_dir().join("images/sample-1x1.png"), &png_path).expect("copy png");
+    let expected_png_bytes = fs::read(&png_path).expect("read png");
+
+    // Synthetic valid MP4 larger than our custom media full-response cap (80 bytes)
+    let mp4_path = ws.path().join("bounded.mp4");
+    let mut mp4_bytes = Vec::with_capacity(128);
+    mp4_bytes.extend_from_slice(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41");
+    for i in 0u8..104u8 {
+        mp4_bytes.push(i);
+    }
+    fs::write(&mp4_path, &mp4_bytes).expect("write mp4");
+
+    // Larger valid PNG (> 80-byte media cap, <= 256-byte image cap) AND oversized PNG (> 256-byte image cap)
+    let large_png_path = ws.path().join("large-frame.png");
+    let mut large_png_bytes = expected_png_bytes.clone();
+    large_png_bytes.resize(160, 0u8);
+    fs::write(&large_png_path, &large_png_bytes).expect("write large png");
+
+    let huge_png_path = ws.path().join("huge-frame.png");
+    let mut huge_png_bytes = expected_png_bytes.clone();
+    huge_png_bytes.resize(300, 0u8);
+    fs::write(&huge_png_path, &huge_png_bytes).expect("write huge png");
+
+    let registry = MediaPlaybackRegistry::with_test_config("http://localhost:1420", 16, 256, 80);
+
+    // Issue temporary draft grants
+    let png_grant = registry
+        .issue_temporary_draft_grant(png_path.clone(), LocalImportPolicy::default())
+        .await
+        .expect("issue png grant");
+    let large_png_grant = registry
+        .issue_temporary_draft_grant(large_png_path.clone(), LocalImportPolicy::default())
+        .await
+        .expect("issue large png grant");
+    let huge_png_grant = registry
+        .issue_temporary_draft_grant(huge_png_path.clone(), LocalImportPolicy::default())
+        .await
+        .expect("issue huge png grant");
+    let mp4_grant = registry
+        .issue_temporary_draft_grant(mp4_path.clone(), LocalImportPolicy::default())
+        .await
+        .expect("issue mp4 grant");
+
+    // Verify opaque URL contains zero filesystem path segments
+    assert!(png_grant.url().starts_with("senzmedia://localhost/"));
+    assert!(!png_grant.url().contains("frame.png"));
+    assert!(!png_grant.url().contains('/'.to_string().repeat(3).as_str()));
+    assert_eq!(png_grant.grant_id.len(), 64);
+
+    // 1. Full GET on small PNG (<= max_full_response_bytes) -> 200 OK + strict MIME + security headers
+    let full_req = Request::builder()
+        .method(Method::GET)
+        .uri(png_grant.url())
+        .body(Vec::new())
+        .expect("build full req");
+    let full_res = registry.handle_protocol_request(full_req).await;
+    assert_eq!(full_res.status(), StatusCode::OK);
+    assert_eq!(
+        full_res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(
+        full_res
+            .headers()
+            .get(header::ACCEPT_RANGES)
+            .and_then(|v| v.to_str().ok()),
+        Some("bytes")
+    );
+    assert_eq!(
+        full_res
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(full_res.body(), &expected_png_bytes);
+
+    // 2. HEAD requests (small PNG AND large MP4 > media cap) MUST ALWAYS return 200 OK with full Content-Length and empty body
+    let head_req = Request::builder()
+        .method(Method::HEAD)
+        .uri(png_grant.url())
+        .body(Vec::new())
+        .expect("build head req");
+    let head_res = registry.handle_protocol_request(head_req).await;
+    assert_eq!(head_res.status(), StatusCode::OK);
+    assert_eq!(
+        head_res
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()),
+        Some(expected_png_bytes.len().to_string().as_str())
+    );
+    assert!(head_res.body().is_empty());
+
+    let large_head_req = Request::builder()
+        .method(Method::HEAD)
+        .uri(mp4_grant.url())
+        .body(Vec::new())
+        .expect("build large head req");
+    let large_head_res = registry.handle_protocol_request(large_head_req).await;
+    assert_eq!(large_head_res.status(), StatusCode::OK);
+    assert_eq!(
+        large_head_res
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()),
+        Some(mp4_bytes.len().to_string().as_str())
+    );
+    assert_eq!(
+        large_head_res
+            .headers()
+            .get(header::ACCEPT_RANGES)
+            .and_then(|v| v.to_str().ok()),
+        Some("bytes")
+    );
+    assert!(large_head_res.body().is_empty());
+
+    // 3. Partial Range requests (case-insensitive BYTES=0-1 probe and bounded bytes=8-99 -> clamped to 16 bytes)
+    let probe_req = Request::builder()
+        .method(Method::GET)
+        .uri(mp4_grant.url())
+        .header(header::RANGE, "BYTES=0-1")
+        .body(Vec::new())
+        .expect("build range probe");
+    let probe_res = registry.handle_protocol_request(probe_req).await;
+    assert_eq!(probe_res.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        probe_res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("video/mp4")
+    );
+    assert_eq!(
+        probe_res
+            .headers()
+            .get(header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok()),
+        Some(format!("bytes 0-1/{}", mp4_bytes.len()).as_str())
+    );
+    assert_eq!(probe_res.body(), &mp4_bytes[0..=1]);
+
+    let bounded_req = Request::builder()
+        .method(Method::GET)
+        .uri(mp4_grant.url())
+        .header(header::RANGE, "bytes=8-99")
+        .body(Vec::new())
+        .expect("build bounded range");
+    let bounded_res = registry.handle_protocol_request(bounded_req).await;
+    assert_eq!(bounded_res.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(bounded_res.body().len(), 16);
+    assert_eq!(bounded_res.body(), &mp4_bytes[8..24]);
+
+    // 4a. Non-Range GET on video > media full cap NEVER returns unsolicited 206 and never buffers full file: returns 413 Payload Too Large with Accept-Ranges: bytes
+    let large_non_range_req = Request::builder()
+        .method(Method::GET)
+        .uri(mp4_grant.url())
+        .body(Vec::new())
+        .expect("build large non-range req");
+    let large_non_range_res = registry.handle_protocol_request(large_non_range_req).await;
+    assert_eq!(large_non_range_res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        large_non_range_res
+            .headers()
+            .get(header::ACCEPT_RANGES)
+            .and_then(|v| v.to_str().ok()),
+        Some("bytes")
+    );
+    assert_eq!(
+        large_non_range_res
+            .headers()
+            .get("x-senz-media-error")
+            .and_then(|v| v.to_str().ok()),
+        Some("RANGE_REQUIRED")
+    );
+
+    // 4b. Non-Range GET on large image (> media cap, <= image cap) returns 200 OK full bytes; above image cap returns 413 IMAGE_TOO_LARGE
+    let large_img_req = Request::builder()
+        .method(Method::GET)
+        .uri(large_png_grant.url())
+        .body(Vec::new())
+        .expect("large img req");
+    let large_img_res = registry.handle_protocol_request(large_img_req).await;
+    assert_eq!(large_img_res.status(), StatusCode::OK);
+    assert_eq!(large_img_res.body(), &large_png_bytes);
+
+    let huge_img_req = Request::builder()
+        .method(Method::GET)
+        .uri(huge_png_grant.url())
+        .body(Vec::new())
+        .expect("huge img req");
+    let huge_img_res = registry.handle_protocol_request(huge_img_req).await;
+    assert_eq!(huge_img_res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        huge_img_res
+            .headers()
+            .get("x-senz-media-error")
+            .and_then(|v| v.to_str().ok()),
+        Some("IMAGE_TOO_LARGE")
+    );
+
+    // 5. Malformed Range -> 400; Unsatisfiable Range -> 416 with Content-Range: bytes */<size>
+    let bad_range_req = Request::builder()
+        .method(Method::GET)
+        .uri(mp4_grant.url())
+        .header(header::RANGE, "bytes=0-1, 2-3")
+        .body(Vec::new())
+        .expect("bad range");
+    assert_eq!(
+        registry
+            .handle_protocol_request(bad_range_req)
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let oob_range_req = Request::builder()
+        .method(Method::GET)
+        .uri(mp4_grant.url())
+        .header(header::RANGE, "bytes=9999-")
+        .body(Vec::new())
+        .expect("oob range");
+    let oob_res = registry.handle_protocol_request(oob_range_req).await;
+    assert_eq!(oob_res.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        oob_res
+            .headers()
+            .get(header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok()),
+        Some(format!("bytes */{}", mp4_bytes.len()).as_str())
+    );
+
+    // 6. Unsupported HTTP methods -> 405 Method Not Allowed with Allow: GET, HEAD
+    for method in [Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS] {
+        let req = Request::builder()
+            .method(method)
+            .uri(mp4_grant.url())
+            .body(Vec::new())
+            .expect("bad method");
+        let res = registry.handle_protocol_request(req).await;
+        assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(
+            res.headers()
+                .get(header::ALLOW)
+                .and_then(|v| v.to_str().ok()),
+            Some("GET, HEAD")
+        );
+    }
+
+    // 7. Path traversal, wrong host, query strings, invalid token syntax -> 400 Bad Request
+    let bad_uris = [
+        "senzmedia://localhost/../etc/passwd",
+        "senzmedia://localhost/%2e%2e/secret",
+        "senzmedia://localhost/not-a-64-char-hex-token",
+        "/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "senzmedia:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "senzmedia://localhost:1420/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "http://localhost/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "senzmedia://evilhost/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "senzmedia://localhost/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/extra",
+        "senzmedia://localhost/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef?x=1",
+    ];
+    for uri in bad_uris {
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .body(Vec::new())
+            .expect("bad uri");
+        assert_eq!(
+            registry.handle_protocol_request(req).await.status(),
+            StatusCode::BAD_REQUEST,
+            "URI '{uri}' must be rejected with 400"
+        );
+    }
+
+    // 8. Unknown 64-hex token -> 403 Forbidden
+    let unknown_req = Request::builder()
+        .method(Method::GET)
+        .uri("senzmedia://localhost/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        .body(Vec::new())
+        .expect("unknown grant");
+    assert_eq!(
+        registry.handle_protocol_request(unknown_req).await.status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 9. Resolving an authorized temporary draft succeeds, while an unvalidated arbitrary path is denied
+    let resolved_draft = registry
+        .resolve_temporary_draft_playback(png_grant.canonical_path.to_str().expect("utf8"))
+        .await
+        .expect("resolve authorized temporary draft");
+    assert_eq!(resolved_draft.status, PlaybackSourceStatus::Ready);
+    assert_eq!(
+        resolved_draft.url.as_deref(),
+        Some(png_grant.url().as_str())
+    );
+
+    let unauthorized_path = ws.path().join("never-validated.png");
+    fs::copy(
+        fixtures_dir().join("images/sample-1x1.png"),
+        &unauthorized_path,
+    )
+    .expect("copy");
+    let denied = registry
+        .resolve_temporary_draft_playback(unauthorized_path.to_str().expect("utf8"))
+        .await;
+    assert!(matches!(denied, Err(AppError::PermissionDenied(_))));
+}
+
+#[tokio::test]
+async fn playback_registry_enforces_project_isolation_relink_close_and_temporary_draft_reset() {
+    use senz_studio_lib::media::playback::{MediaPlaybackRegistry, PlaybackSourceStatus};
+    use tauri::http::{Method, Request, StatusCode};
+
+    let ws = IsolatedMediaDir::new("playback-project-isolation");
+    let global_db = GlobalDb::open_at(ws.path().join("app.db"))
+        .await
+        .expect("open global db");
+    let service = ProjectService::new(DatabaseManager::new(global_db), ws.path().join("projects"));
+    let metadata_service = MediaMetadataService::default();
+    let registry = MediaPlaybackRegistry::new();
+
+    let source_dir = ws.path().join("external");
+    let moved_dir = ws.path().join("moved");
+    fs::create_dir_all(&source_dir).expect("source dir");
+    fs::create_dir_all(&moved_dir).expect("moved dir");
+
+    let img_a = source_dir.join("project-a.png");
+    let wav_b = source_dir.join("project-b.wav");
+    fs::copy(fixtures_dir().join("images/sample-1x1.png"), &img_a).expect("copy a");
+    fs::copy(fixtures_dir().join("audio/sample-silence.wav"), &wav_b).expect("copy b");
+
+    // 1. Temporary draft grant works while no project is active, then is revoked on reset
+    let temp_grant = registry
+        .issue_temporary_draft_grant(img_a.clone(), LocalImportPolicy::default())
+        .await
+        .expect("temp draft grant");
+    let temp_req = Request::builder()
+        .method(Method::GET)
+        .uri(temp_grant.url())
+        .body(Vec::new())
+        .expect("temp req");
+    assert_eq!(
+        registry.handle_protocol_request(temp_req).await.status(),
+        StatusCode::OK
+    );
+
+    let revoked_drafts = registry
+        .revoke_temporary_drafts()
+        .expect("revoke temporary drafts");
+    assert_eq!(revoked_drafts, 1);
+    let temp_req_after = Request::builder()
+        .method(Method::GET)
+        .uri(temp_grant.url())
+        .body(Vec::new())
+        .expect("temp req after reset");
+    assert_eq!(
+        registry
+            .handle_protocol_request(temp_req_after)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 2. Project A creation & import -> grant authorized
+    let project_a = service
+        .create_project(CreateProjectInput {
+            name: "Project Alpha".to_string(),
+            folder_slug: Some("project-alpha".to_string()),
+            width: None,
+            height: None,
+            fps_num: None,
+            fps_den: None,
+            background_color: None,
+        })
+        .await
+        .expect("create project a");
+    registry
+        .activate_project(&project_a.config.id, true)
+        .expect("activate a");
+
+    let db_a = service
+        .db_manager()
+        .active_project()
+        .await
+        .expect("active db a");
+    let imported_a = import_local_media_paths_to_project(
+        &db_a,
+        vec![img_a.clone()],
+        None,
+        LocalImportPolicy::default(),
+        &metadata_service,
+        None,
+    )
+    .await
+    .expect("import a");
+    let asset_a = imported_a.imported[0].asset.clone();
+
+    let resolved_a = registry
+        .resolve_project_asset_playback(
+            &project_a.config.id,
+            &asset_a,
+            LocalImportPolicy::default(),
+        )
+        .await
+        .expect("resolve asset a");
+    assert_eq!(resolved_a.status, PlaybackSourceStatus::Ready);
+    let url_a = resolved_a.url.clone().expect("url a");
+    assert!(!url_a.contains("project-a.png"));
+
+    let req_a_ok = Request::builder()
+        .method(Method::GET)
+        .uri(&url_a)
+        .body(Vec::new())
+        .expect("req a ok");
+    assert_eq!(
+        registry.handle_protocol_request(req_a_ok).await.status(),
+        StatusCode::OK
+    );
+
+    // 3. Switch to Project B -> Project A grant is revoked and cross-project resolution fails
+    let project_b = service
+        .create_project(CreateProjectInput {
+            name: "Project Beta".to_string(),
+            folder_slug: Some("project-beta".to_string()),
+            width: None,
+            height: None,
+            fps_num: None,
+            fps_den: None,
+            background_color: None,
+        })
+        .await
+        .expect("create project b");
+    registry
+        .sync_project_assets(&project_b.config.id, &[], LocalImportPolicy::default())
+        .await
+        .expect("sync b");
+
+    let req_a_cross = Request::builder()
+        .method(Method::GET)
+        .uri(&url_a)
+        .body(Vec::new())
+        .expect("req a cross project");
+    assert_eq!(
+        registry.handle_protocol_request(req_a_cross).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let resolve_a_cross = registry
+        .resolve_project_asset_playback(
+            &project_a.config.id,
+            &asset_a,
+            LocalImportPolicy::default(),
+        )
+        .await;
+    assert!(matches!(
+        resolve_a_cross,
+        Err(AppError::PermissionDenied(_))
+    ));
+
+    // Import into Project B, verify playback, then close Project B -> revoked immediately
+    let db_b = service
+        .db_manager()
+        .active_project()
+        .await
+        .expect("active db b");
+    let imported_b = import_local_media_paths_to_project(
+        &db_b,
+        vec![wav_b.clone()],
+        None,
+        LocalImportPolicy::default(),
+        &metadata_service,
+        None,
+    )
+    .await
+    .expect("import b");
+    let asset_b = imported_b.imported[0].asset.clone();
+    let resolved_b = registry
+        .resolve_project_asset_playback(
+            &project_b.config.id,
+            &asset_b,
+            LocalImportPolicy::default(),
+        )
+        .await
+        .expect("resolve b");
+    let url_b = resolved_b.url.expect("url b");
+
+    service.close_project().await.expect("close b");
+    registry.revoke_active_project().expect("revoke b");
+    let req_b_closed = Request::builder()
+        .method(Method::GET)
+        .uri(&url_b)
+        .body(Vec::new())
+        .expect("req b after close");
+    assert_eq!(
+        registry
+            .handle_protocol_request(req_b_closed)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 4. Reopen Project A, move & relink file -> old grant revoked, fresh grant works
+    let reopened_a = service
+        .open_project(&project_a.config.id)
+        .await
+        .expect("reopen a");
+    registry
+        .sync_project_assets(
+            &reopened_a.config.id,
+            &reopened_a.media_assets,
+            LocalImportPolicy::default(),
+        )
+        .await
+        .expect("sync a");
+    let before_relink = registry
+        .resolve_project_asset_playback(
+            &reopened_a.config.id,
+            &reopened_a.media_assets[0],
+            LocalImportPolicy::default(),
+        )
+        .await
+        .expect("before relink");
+    let old_url = before_relink.url.expect("old url");
+
+    let moved_a = moved_dir.join("project-a-moved.png");
+    fs::rename(&img_a, &moved_a).expect("move a");
+    let active_db_a = service
+        .db_manager()
+        .active_project()
+        .await
+        .expect("active db a");
+    let relinked = relink_external_media_asset(
+        &active_db_a,
+        &asset_a.id,
+        moved_a,
+        LocalImportPolicy::default(),
+        &metadata_service,
+        None,
+    )
+    .await
+    .expect("relink a");
+    registry
+        .revoke_project_asset(&reopened_a.config.id, &relinked.id)
+        .expect("revoke old asset grant");
+    let new_grant = registry
+        .issue_project_asset_grant(
+            &reopened_a.config.id,
+            &relinked,
+            LocalImportPolicy::default(),
+        )
+        .await
+        .expect("reissue grant after relink");
+    assert_ne!(new_grant.url(), old_url);
+
+    let old_req = Request::builder()
+        .method(Method::GET)
+        .uri(&old_url)
+        .body(Vec::new())
+        .expect("old url req");
+    assert_eq!(
+        registry.handle_protocol_request(old_req).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let new_req = Request::builder()
+        .method(Method::GET)
+        .uri(new_grant.url())
+        .body(Vec::new())
+        .expect("new url req");
+    assert_eq!(
+        registry.handle_protocol_request(new_req).await.status(),
+        StatusCode::OK
+    );
+
+    service.db_manager().shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn playback_protocol_detects_missing_replaced_and_mkv_unsupported_preview_safely() {
+    use senz_studio_lib::media::format::NativePreviewSupport;
+    use senz_studio_lib::media::playback::{MediaPlaybackRegistry, PlaybackSourceStatus};
+    use tauri::http::{Method, Request, StatusCode};
+
+    let ws = IsolatedMediaDir::new("playback-missing-replaced-mkv");
+    let registry = MediaPlaybackRegistry::new();
+
+    // 1. Missing file after grant issuance -> 404 FILE_MISSING and resolve returns Missing
+    let missing_png = ws.path().join("will-vanish.png");
+    fs::copy(fixtures_dir().join("images/sample-1x1.png"), &missing_png).expect("copy png");
+    let missing_grant = registry
+        .issue_temporary_draft_grant(missing_png.clone(), LocalImportPolicy::default())
+        .await
+        .expect("grant vanishing png");
+    fs::remove_file(&missing_png).expect("delete png");
+
+    let missing_req = Request::builder()
+        .method(Method::GET)
+        .uri(missing_grant.url())
+        .body(Vec::new())
+        .expect("missing req");
+    let missing_res = registry.handle_protocol_request(missing_req).await;
+    assert_eq!(missing_res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        missing_res
+            .headers()
+            .get("x-senz-media-error")
+            .and_then(|v| v.to_str().ok()),
+        Some("FILE_MISSING")
+    );
+
+    // 2. Replaced file after grant issuance -> 404 FILE_REPLACED and resolve returns Replaced
+    let replaced_png = ws.path().join("will-be-replaced.png");
+    fs::copy(fixtures_dir().join("images/sample-1x1.png"), &replaced_png).expect("copy png");
+    let replaced_grant = registry
+        .issue_temporary_draft_grant(replaced_png.clone(), LocalImportPolicy::default())
+        .await
+        .expect("grant replaceable png");
+    let replaced_canonical = replaced_grant.canonical_path.to_string_lossy().into_owned();
+
+    // Replace file in-place with different length/content
+    let mut tampered = fs::read(&replaced_png).expect("read original");
+    tampered.extend_from_slice(b"EXTRA_TAMPERED_BYTES");
+    fs::write(&replaced_png, &tampered).expect("overwrite file");
+
+    let resolved_replaced = registry
+        .resolve_temporary_draft_playback(&replaced_canonical)
+        .await
+        .expect("resolve replaced");
+    assert_eq!(resolved_replaced.status, PlaybackSourceStatus::Replaced);
+    assert!(resolved_replaced.url.is_none());
+
+    // Re-issue a fresh grant on a second file and verify protocol handler directly returns 404 FILE_REPLACED
+    let replaced_2 = ws.path().join("replaced-protocol.png");
+    fs::copy(fixtures_dir().join("images/sample-1x1.png"), &replaced_2).expect("copy png 2");
+    let grant_2 = registry
+        .issue_temporary_draft_grant(replaced_2.clone(), LocalImportPolicy::default())
+        .await
+        .expect("grant 2");
+    fs::write(&replaced_2, b"not even a png anymore and different size!").expect("replace 2");
+    let req_2 = Request::builder()
+        .method(Method::GET)
+        .uri(grant_2.url())
+        .body(Vec::new())
+        .expect("req 2");
+    let res_2 = registry.handle_protocol_request(req_2).await;
+    assert_eq!(res_2.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        res_2
+            .headers()
+            .get("x-senz-media-error")
+            .and_then(|v| v.to_str().ok()),
+        Some("FILE_REPLACED")
+    );
+
+    // 3. Valid MKV signature resolves honestly as UnsupportedPreview (Option A decision)
+    let mkv_path = ws.path().join("clip.mkv");
+    let mut mkv_bytes = vec![0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x82, 0x88];
+    mkv_bytes.extend_from_slice(b"matroska");
+    mkv_bytes.resize(64, 0u8);
+    fs::write(&mkv_path, &mkv_bytes).expect("write mkv");
+
+    let mkv_grant = registry
+        .issue_temporary_draft_grant(mkv_path.clone(), LocalImportPolicy::default())
+        .await
+        .expect("issue mkv grant");
+    let mkv_resolved = registry
+        .resolve_temporary_draft_playback(mkv_grant.canonical_path.to_str().expect("utf8"))
+        .await
+        .expect("resolve mkv");
+    assert_eq!(
+        mkv_resolved.status,
+        PlaybackSourceStatus::UnsupportedPreview
+    );
+    assert!(mkv_resolved.url.is_none());
+    assert!(mkv_resolved.grant_id.is_none());
+    assert_eq!(mkv_resolved.mime_type, "video/x-matroska");
+    assert_eq!(
+        mkv_resolved.native_preview_support,
+        NativePreviewSupport::Unsupported
+    );
+    assert!(mkv_resolved.unsupported_reason.is_some());
+}
+
+#[tokio::test]
+async fn playback_protocol_concurrent_requests_respect_grant_revocation_without_bypass() {
+    use senz_studio_lib::media::playback::MediaPlaybackRegistry;
+    use tauri::http::{Method, Request, StatusCode, header};
+
+    let ws = IsolatedMediaDir::new("playback-concurrent-revocation");
+    let mp4_path = ws.path().join("concurrent.mp4");
+    let mut mp4_bytes = Vec::with_capacity(8192);
+    mp4_bytes.extend_from_slice(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41");
+    for i in 0..8168usize {
+        mp4_bytes.push((i % 251) as u8);
+    }
+    fs::write(&mp4_path, &mp4_bytes).expect("write concurrent mp4");
+
+    let registry = MediaPlaybackRegistry::with_test_config("tauri://localhost", 1024, 4096, 2048);
+    let grant = registry
+        .issue_temporary_draft_grant(mp4_path, LocalImportPolicy::default())
+        .await
+        .expect("issue grant");
+    let grant_url = grant.url();
+
+    // Launch 24 concurrent streaming readers while revoking mid-flight
+    let mut handles = Vec::with_capacity(25);
+    for worker in 0..24usize {
+        let reg = registry.clone();
+        let url = grant_url.clone();
+        let expected_slice = mp4_bytes[worker * 16..worker * 16 + 16].to_vec();
+        handles.push(tokio::spawn(async move {
+            let range_val = format!("bytes={}-{}", worker * 16, worker * 16 + 15);
+            for _ in 0..10 {
+                let req = Request::builder()
+                    .method(Method::GET)
+                    .uri(&url)
+                    .header(header::RANGE, &range_val)
+                    .body(Vec::new())
+                    .expect("req");
+                let res = reg.handle_protocol_request(req).await;
+                match res.status() {
+                    StatusCode::PARTIAL_CONTENT => {
+                        assert_eq!(res.body(), &expected_slice);
+                    }
+                    StatusCode::FORBIDDEN => {}
+                    other => panic!("Unexpected status during concurrent revocation: {other}"),
+                }
+            }
+        }));
+    }
+
+    let revoker_reg = registry.clone();
+    handles.push(tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        revoker_reg
+            .revoke_temporary_drafts()
+            .expect("concurrent revoke");
+    }));
+
+    for handle in handles {
+        handle.await.expect("task completed without panic");
+    }
+
+    // After revocation finishes, 100% of subsequent requests MUST return 403 Forbidden
+    for _ in 0..8 {
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(&grant_url)
+            .header(header::RANGE, "bytes=0-15")
+            .body(Vec::new())
+            .expect("post-revoke req");
+        assert_eq!(
+            registry.handle_protocol_request(req).await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+}
+
+#[tokio::test]
+async fn playback_protocol_enforces_exact_origin_cors_and_webview_context() {
+    use senz_studio_lib::media::playback::MediaPlaybackRegistry;
+    use tauri::http::{Method, Request, StatusCode, header};
+
+    let ws = IsolatedMediaDir::new("playback-origin-cors");
+    let png_path = ws.path().join("cors.png");
+    fs::copy(fixtures_dir().join("images/sample-1x1.png"), &png_path).expect("copy png");
+
+    let registry = MediaPlaybackRegistry::with_origin("http://localhost:1420");
+    let grant = registry
+        .issue_temporary_draft_grant(png_path, LocalImportPolicy::default())
+        .await
+        .expect("issue grant");
+
+    // 1. Exact trusted origin -> 200 OK with exact ACAO, Vary: Origin, and exposed range headers (never *)
+    let ok_req = Request::builder()
+        .method(Method::GET)
+        .uri(grant.url())
+        .header(header::ORIGIN, "http://localhost:1420")
+        .body(Vec::new())
+        .expect("ok origin req");
+    let ok_res = registry.handle_protocol_request(ok_req).await;
+    assert_eq!(ok_res.status(), StatusCode::OK);
+    assert_eq!(
+        ok_res
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("http://localhost:1420")
+    );
+    assert_eq!(
+        ok_res
+            .headers()
+            .get(header::VARY)
+            .and_then(|v| v.to_str().ok()),
+        Some("Origin")
+    );
+    assert_eq!(
+        ok_res
+            .headers()
+            .get(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+            .and_then(|v| v.to_str().ok()),
+        Some("Content-Range, Content-Length, Accept-Ranges")
+    );
+
+    // 2. Trusted-origin error response (e.g. 416) still includes exact-origin CORS headers
+    let err_req = Request::builder()
+        .method(Method::GET)
+        .uri(grant.url())
+        .header(header::ORIGIN, "http://localhost:1420")
+        .header(header::RANGE, "bytes=999999-")
+        .body(Vec::new())
+        .expect("err origin req");
+    let err_res = registry.handle_protocol_request(err_req).await;
+    assert_eq!(err_res.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        err_res
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("http://localhost:1420")
+    );
+
+    // 3. Unexpected Origin headers -> 403 ORIGIN_NOT_ALLOWED with NO Access-Control-Allow-Origin
+    for bad_origin in [
+        "https://evil.example",
+        "http://localhost:9999",
+        "null",
+        "tauri://localhost",
+        "*",
+    ] {
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(grant.url())
+            .header(header::ORIGIN, bad_origin)
+            .body(Vec::new())
+            .expect("bad origin req");
+        let res = registry.handle_protocol_request(req).await;
+        assert_eq!(
+            res.status(),
+            StatusCode::FORBIDDEN,
+            "origin '{bad_origin}' must be denied"
+        );
+        assert!(
+            res.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
+    }
+
+    // 4. Absent Origin on main webview is deliberately permitted (native WKWebView <video>/<img>)
+    let absent_origin_req = Request::builder()
+        .method(Method::GET)
+        .uri(grant.url())
+        .body(Vec::new())
+        .expect("absent origin req");
+    assert_eq!(
+        registry
+            .handle_protocol_request_with_context("main", absent_origin_req)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    // 5. Non-main webview label -> 403 WEBVIEW_NOT_ALLOWED with NO CORS header
+    let wrong_webview_req = Request::builder()
+        .method(Method::GET)
+        .uri(grant.url())
+        .header(header::ORIGIN, "http://localhost:1420")
+        .body(Vec::new())
+        .expect("wrong webview req");
+    let wrong_wv_res = registry
+        .handle_protocol_request_with_context("popup", wrong_webview_req)
+        .await;
+    assert_eq!(wrong_wv_res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        wrong_wv_res
+            .headers()
+            .get("x-senz-media-error")
+            .and_then(|v| v.to_str().ok()),
+        Some("WEBVIEW_NOT_ALLOWED")
+    );
+    assert!(
+        wrong_wv_res
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn playback_protocol_blocks_symlinks_fifos_and_same_length_in_place_mutations() {
+    use senz_studio_lib::media::playback::MediaPlaybackRegistry;
+    use std::io::Write;
+    use tauri::http::{Method, Request, StatusCode};
+
+    let ws = IsolatedMediaDir::new("playback-toctou-symlink-fifo");
+    let registry = MediaPlaybackRegistry::new();
+
+    // 1. Symlink swap after grant issuance -> 404 FILE_REPLACED
+    let orig_png = ws.path().join("orig.png");
+    let decoy_png = ws.path().join("decoy.png");
+    fs::copy(fixtures_dir().join("images/sample-1x1.png"), &orig_png).expect("copy orig");
+    fs::copy(fixtures_dir().join("images/sample-1x1.png"), &decoy_png).expect("copy decoy");
+
+    let sym_grant = registry
+        .issue_temporary_draft_grant(orig_png.clone(), LocalImportPolicy::default())
+        .await
+        .expect("issue symlink test grant");
+    fs::remove_file(&orig_png).expect("remove orig");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&decoy_png, &orig_png).expect("create symlink swap");
+
+    let sym_req = Request::builder()
+        .method(Method::GET)
+        .uri(sym_grant.url())
+        .body(Vec::new())
+        .expect("sym req");
+    let sym_res = registry.handle_protocol_request(sym_req).await;
+    assert_eq!(sym_res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        sym_res
+            .headers()
+            .get("x-senz-media-error")
+            .and_then(|v| v.to_str().ok()),
+        Some("FILE_REPLACED")
+    );
+
+    // 2. Unix FIFO swap after grant issuance -> returns 404 FILE_REPLACED immediately without blocking
+    #[cfg(target_os = "macos")]
+    {
+        let fifo_target = ws.path().join("fifo-clip.png");
+        fs::copy(fixtures_dir().join("images/sample-1x1.png"), &fifo_target).expect("copy fifo");
+        let fifo_grant = registry
+            .issue_temporary_draft_grant(fifo_target.clone(), LocalImportPolicy::default())
+            .await
+            .expect("issue fifo grant");
+        fs::remove_file(&fifo_target).expect("remove regular file");
+
+        let mkfifo_status = std::process::Command::new("/usr/bin/mkfifo")
+            .arg(&fifo_target)
+            .status()
+            .expect("spawn mkfifo");
+        assert!(mkfifo_status.success(), "mkfifo succeeded");
+
+        let fifo_req = Request::builder()
+            .method(Method::GET)
+            .uri(fifo_grant.url())
+            .body(Vec::new())
+            .expect("fifo req");
+        let fifo_res = tokio::time::timeout(
+            Duration::from_secs(2),
+            registry.handle_protocol_request(fifo_req),
+        )
+        .await
+        .expect("FIFO open must not block thanks to O_NONBLOCK");
+        assert_eq!(fifo_res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            fifo_res
+                .headers()
+                .get("x-senz-media-error")
+                .and_then(|v| v.to_str().ok()),
+            Some("FILE_REPLACED")
+        );
+    }
+
+    // 3. Same-length in-place mutation (same inode, same size, updated ctime/mtime) -> 404 FILE_REPLACED
+    let inplace_mp4 = ws.path().join("inplace.mp4");
+    let mut initial_bytes = Vec::with_capacity(64);
+    initial_bytes.extend_from_slice(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41");
+    initial_bytes.resize(64, b'A');
+    fs::write(&inplace_mp4, &initial_bytes).expect("write initial mp4");
+
+    let inplace_grant = registry
+        .issue_temporary_draft_grant(inplace_mp4.clone(), LocalImportPolicy::default())
+        .await
+        .expect("issue inplace grant");
+
+    // Sleep briefly to ensure distinct filesystem timestamp, then overwrite same length in place
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let mut mutated_bytes = initial_bytes.clone();
+    mutated_bytes[63] = b'Z';
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .open(&inplace_mp4)
+        .expect("open for same-length in-place write");
+    f.write_all(&mutated_bytes).expect("write mutated");
+    f.sync_all().expect("sync mutated");
+    drop(f);
+
+    let inplace_req = Request::builder()
+        .method(Method::GET)
+        .uri(inplace_grant.url())
+        .body(Vec::new())
+        .expect("inplace req");
+    let inplace_res = registry.handle_protocol_request(inplace_req).await;
+    assert_eq!(inplace_res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        inplace_res
+            .headers()
+            .get("x-senz-media-error")
+            .and_then(|v| v.to_str().ok()),
+        Some("FILE_REPLACED")
+    );
+}
+
+#[tokio::test]
+async fn playback_registry_enforces_finder_only_draft_promotion_project_transitions_and_relink_errors()
+ {
+    use senz_studio_lib::media::playback::MediaPlaybackRegistry;
+    use tauri::http::{Method, Request, StatusCode};
+
+    let ws = IsolatedMediaDir::new("playback-hardening-lifecycle");
+    let global_db = GlobalDb::open_at(ws.path().join("app.db"))
+        .await
+        .expect("open global db");
+    let service = ProjectService::new(DatabaseManager::new(global_db), ws.path().join("projects"));
+    let metadata_service = MediaMetadataService::default();
+    let registry = MediaPlaybackRegistry::new();
+
+    let authorized_png = ws.path().join("finder-picked.png");
+    let unauthorized_png = ws.path().join("arbitrary-unpicked.png");
+    let wrong_hash_png = ws.path().join("different-content.png");
+    fs::copy(
+        fixtures_dir().join("images/sample-1x1.png"),
+        &authorized_png,
+    )
+    .expect("copy auth");
+    fs::copy(
+        fixtures_dir().join("images/sample-1x1.png"),
+        &unauthorized_png,
+    )
+    .expect("copy unauth");
+    let mut diff_bytes = fs::read(&authorized_png).expect("read png");
+    diff_bytes.extend_from_slice(b"DIFF");
+    fs::write(&wrong_hash_png, &diff_bytes).expect("write wrong hash png");
+
+    // 1. Finder-authorized file passes verify_temporary_draft_paths; arbitrary unpicked path is rejected
+    let draft_grant = registry
+        .issue_temporary_draft_grant(authorized_png.clone(), LocalImportPolicy::default())
+        .await
+        .expect("finder grant");
+    let auth_canonical = draft_grant.canonical_path.to_string_lossy().into_owned();
+    registry
+        .verify_temporary_draft_paths(std::slice::from_ref(&auth_canonical))
+        .expect("authorized draft path passes");
+
+    let unauth_canonical = fs::canonicalize(&unauthorized_png)
+        .expect("canon unauth")
+        .to_string_lossy()
+        .into_owned();
+    let unauth_check =
+        registry.verify_temporary_draft_paths(&[auth_canonical.clone(), unauth_canonical]);
+    assert!(matches!(unauth_check, Err(AppError::PermissionDenied(_))));
+
+    // 2. Creating/opening a project revokes stale TemporaryDraft grants and blocks new draft grants while open
+    let project = service
+        .create_project(CreateProjectInput {
+            name: "Transition Guard".to_string(),
+            folder_slug: Some("transition-guard".to_string()),
+            width: None,
+            height: None,
+            fps_num: None,
+            fps_den: None,
+            background_color: None,
+        })
+        .await
+        .expect("create project");
+    registry
+        .sync_project_assets(
+            &project.config.id,
+            &project.media_assets,
+            LocalImportPolicy::default(),
+        )
+        .await
+        .expect("sync project assets");
+
+    // Stale temporary grant is revoked immediately while project is open
+    let stale_while_open = Request::builder()
+        .method(Method::GET)
+        .uri(draft_grant.url())
+        .body(Vec::new())
+        .expect("stale req");
+    assert_eq!(
+        registry
+            .handle_protocol_request(stale_while_open)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Attempting to mint a TemporaryDraft grant while project is active is rejected under write lock
+    let draft_while_active = registry
+        .issue_temporary_draft_grant(authorized_png.clone(), LocalImportPolicy::default())
+        .await;
+    assert!(matches!(
+        draft_while_active,
+        Err(AppError::PermissionDenied(_))
+    ));
+
+    // 3. Closing the project MUST NOT resurrect the stale pre-project TemporaryDraft grant!
+    registry.revoke_active_project().expect("revoke active");
+    service.close_project().await.expect("close project");
+
+    let stale_after_close = Request::builder()
+        .method(Method::GET)
+        .uri(draft_grant.url())
+        .body(Vec::new())
+        .expect("stale after close");
+    assert_eq!(
+        registry
+            .handle_protocol_request(stale_after_close)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 4. Failed relink (SHA-256 mismatch) preserves integrity and revoking old grant stays enforced
+    let reopened = service
+        .open_project(&project.config.id)
+        .await
+        .expect("reopen");
+    registry
+        .sync_project_assets(
+            &reopened.config.id,
+            &reopened.media_assets,
+            LocalImportPolicy::default(),
+        )
+        .await
+        .expect("sync reopened");
+    let active_db = service
+        .db_manager()
+        .active_project()
+        .await
+        .expect("active db");
+    let imported = import_local_media_paths_to_project(
+        &active_db,
+        vec![authorized_png.clone()],
+        None,
+        LocalImportPolicy::default(),
+        &metadata_service,
+        None,
+    )
+    .await
+    .expect("import auth png");
+    let asset = imported.imported[0].asset.clone();
+    let old_grant = registry
+        .issue_project_asset_grant(&reopened.config.id, &asset, LocalImportPolicy::default())
+        .await
+        .expect("issue asset grant");
+
+    // Move original so asset is missing, then attempt relink with wrong-hash file -> must fail cleanly
+    fs::remove_file(&authorized_png).expect("remove original");
+    let bad_relink = relink_external_media_asset(
+        &active_db,
+        &asset.id,
+        wrong_hash_png,
+        LocalImportPolicy::default(),
+        &metadata_service,
+        None,
+    )
+    .await;
+    assert!(matches!(bad_relink, Err(AppError::ContentHashMismatch(_))));
+
+    // Old grant against deleted file returns 404 FILE_MISSING and auto-revokes itself
+    let old_missing_req = Request::builder()
+        .method(Method::GET)
+        .uri(old_grant.url())
+        .body(Vec::new())
+        .expect("old missing req");
+    assert_eq!(
+        registry
+            .handle_protocol_request(old_missing_req)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(registry.active_grant_count(), 0);
+
+    service.db_manager().shutdown().await.expect("shutdown");
+}
+
 #[test]
 #[ignore = "Pending Milestone 2, Stage 5: Direct HTTPS MediaDownloadManager & SSRF pipeline"]
 fn authorized_direct_https_url_import_validates_ssrf_mime_and_signature() {

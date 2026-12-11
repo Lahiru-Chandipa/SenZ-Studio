@@ -83,7 +83,7 @@ export async function probeLocalMedia(path: string): Promise<ValidatedLocalMedia
 }
 
 /**
- * Selects (via native macOS dialog when `paths` is omitted), validates, probes with `ffprobe`,
+ * Selects via native macOS Finder dialog, validates, probes with `ffprobe`,
  * hashes with full streaming SHA-256, deduplicates, and persists local media into the active project.
  */
 export async function importLocalMediaFiles(
@@ -118,26 +118,18 @@ export async function listProjectMedia(): Promise<MediaAsset[]> {
 }
 
 /**
- * Safely relinks a missing or moved external media asset by verifying full SHA-256 match.
- * Returns `null` if the user cancels the native file picker.
+ * Safely relinks a missing or moved external media asset via native Finder selection and
+ * full SHA-256 verification. Returns `null` if the user cancels the native file picker.
  */
-export async function relinkMediaAsset(
-  assetId: string,
-  candidatePath?: string,
-): Promise<MediaAsset | null> {
+export async function relinkMediaAsset(assetId: string): Promise<MediaAsset | null> {
   const trimmedId = assetId.trim();
   if (!trimmedId) {
     throw new IpcError("VALIDATION_ERROR", "Media asset ID cannot be empty.", false);
   }
 
-  const payload: { asset_id: string; candidate_path?: string } = {
-    asset_id: trimmedId,
-    ...(candidatePath !== undefined ? { candidate_path: candidatePath } : {}),
-  };
-
   return invokeValidated(
     "relink_media_asset",
-    { input: payload },
+    { input: { asset_id: trimmedId } },
     MediaAssetSchema.nullable(),
   );
 }

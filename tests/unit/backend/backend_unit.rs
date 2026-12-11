@@ -638,3 +638,246 @@ fn ranking_clip_properties_validation_enforces_schema_and_bounds() {
         Err(AppError::Validation(_))
     ));
 }
+
+#[test]
+fn http_byte_range_parser_handles_valid_bounded_malformed_and_unsatisfiable_ranges() {
+    use senz_studio_lib::media::playback::{
+        RangeParseError, ResolvedByteRange, parse_http_byte_range,
+    };
+
+    // Valid closed, open-ended, and suffix ranges
+    assert_eq!(
+        parse_http_byte_range("bytes=0-1", 1000, 512),
+        Ok(ResolvedByteRange {
+            start: 0,
+            end: 1,
+            total_size: 1000
+        })
+    );
+    assert_eq!(
+        parse_http_byte_range("bytes=900-", 1000, 512),
+        Ok(ResolvedByteRange {
+            start: 900,
+            end: 999,
+            total_size: 1000
+        })
+    );
+    assert_eq!(
+        parse_http_byte_range("bytes=-64", 1000, 512),
+        Ok(ResolvedByteRange {
+            start: 936,
+            end: 999,
+            total_size: 1000
+        })
+    );
+
+    // Bounded chunk clamping prevents loading whole multi-GB files in a single response
+    assert_eq!(
+        parse_http_byte_range("bytes=0-", 10_000, 256),
+        Ok(ResolvedByteRange {
+            start: 0,
+            end: 255,
+            total_size: 10_000
+        })
+    );
+    assert_eq!(
+        parse_http_byte_range("bytes=100-99999", 10_000, 256),
+        Ok(ResolvedByteRange {
+            start: 100,
+            end: 355,
+            total_size: 10_000
+        })
+    );
+    assert_eq!(
+        parse_http_byte_range("bytes=-5000", 10_000, 256),
+        Ok(ResolvedByteRange {
+            start: 9744,
+            end: 9999,
+            total_size: 10_000
+        })
+    );
+
+    // Malformed syntax & unsupported multi-range / units -> BadSyntax (400)
+    assert_eq!(
+        parse_http_byte_range("items=0-1", 1000, 256),
+        Err(RangeParseError::BadSyntax)
+    );
+    assert_eq!(
+        parse_http_byte_range("bytes=0-1, 2-3", 1000, 256),
+        Err(RangeParseError::BadSyntax)
+    );
+    assert_eq!(
+        parse_http_byte_range("bytes=-", 1000, 256),
+        Err(RangeParseError::BadSyntax)
+    );
+    assert_eq!(
+        parse_http_byte_range("bytes=abc-10", 1000, 256),
+        Err(RangeParseError::BadSyntax)
+    );
+
+    // Unsatisfiable ranges -> 416
+    assert_eq!(
+        parse_http_byte_range("bytes=1000-", 1000, 256),
+        Err(RangeParseError::Unsatisfiable)
+    );
+    assert_eq!(
+        parse_http_byte_range("bytes=50-10", 1000, 256),
+        Err(RangeParseError::Unsatisfiable)
+    );
+    assert_eq!(
+        parse_http_byte_range("bytes=-0", 1000, 256),
+        Err(RangeParseError::Unsatisfiable)
+    );
+    assert_eq!(
+        parse_http_byte_range("bytes=0-0", 0, 256),
+        Err(RangeParseError::Unsatisfiable)
+    );
+}
+
+#[test]
+fn media_format_mime_allowlist_and_native_preview_capabilities_are_strict() {
+    use senz_studio_lib::media::format::{MediaFormat, NativePreviewSupport};
+
+    let cases = [
+        (
+            MediaFormat::Mp4,
+            "video/mp4",
+            NativePreviewSupport::Supported,
+        ),
+        (
+            MediaFormat::Mov,
+            "video/quicktime",
+            NativePreviewSupport::Supported,
+        ),
+        (
+            MediaFormat::Mkv,
+            "video/x-matroska",
+            NativePreviewSupport::Unsupported,
+        ),
+        (
+            MediaFormat::Webm,
+            "video/webm",
+            NativePreviewSupport::Partial,
+        ),
+        (
+            MediaFormat::Png,
+            "image/png",
+            NativePreviewSupport::Supported,
+        ),
+        (
+            MediaFormat::Jpeg,
+            "image/jpeg",
+            NativePreviewSupport::Supported,
+        ),
+        (
+            MediaFormat::Webp,
+            "image/webp",
+            NativePreviewSupport::Supported,
+        ),
+        (
+            MediaFormat::Mp3,
+            "audio/mpeg",
+            NativePreviewSupport::Supported,
+        ),
+        (
+            MediaFormat::Wav,
+            "audio/wav",
+            NativePreviewSupport::Supported,
+        ),
+        (
+            MediaFormat::Aac,
+            "audio/aac",
+            NativePreviewSupport::Supported,
+        ),
+        (
+            MediaFormat::M4a,
+            "audio/mp4",
+            NativePreviewSupport::Supported,
+        ),
+        (
+            MediaFormat::Flac,
+            "audio/flac",
+            NativePreviewSupport::Supported,
+        ),
+    ];
+
+    for (fmt, expected_mime, expected_support) in cases {
+        assert_eq!(fmt.mime_type(), expected_mime);
+        assert_eq!(fmt.native_preview_support(), expected_support);
+    }
+    assert!(MediaFormat::Mkv.native_preview_note().is_some());
+    assert!(MediaFormat::Webm.native_preview_note().is_some());
+    assert!(MediaFormat::Mp4.native_preview_note().is_none());
+}
+
+#[test]
+fn playback_range_unit_is_case_insensitive_and_uri_and_origin_validation_are_strict() {
+    use senz_studio_lib::media::playback::{
+        DEFAULT_PROD_APP_ORIGIN, ResolvedByteRange, derive_trusted_app_origin,
+        extract_validated_grant_id, parse_http_byte_range,
+    };
+
+    // Case-insensitive HTTP range unit (RFC 9110 §14.1.1)
+    assert_eq!(
+        parse_http_byte_range("BYTES=0-3", 100, 64),
+        Ok(ResolvedByteRange {
+            start: 0,
+            end: 3,
+            total_size: 100
+        })
+    );
+    assert_eq!(
+        parse_http_byte_range("Bytes=10-19", 100, 64),
+        Ok(ResolvedByteRange {
+            start: 10,
+            end: 19,
+            total_size: 100
+        })
+    );
+
+    // Strict URI validation: exact senzmedia://localhost/<64-lowercase-hex>
+    let valid_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let valid_uri: tauri::http::Uri = format!("senzmedia://localhost/{valid_token}")
+        .parse()
+        .expect("valid uri");
+    assert_eq!(extract_validated_grant_id(&valid_uri), Some(valid_token));
+
+    let rejected_uris = [
+        format!("/{valid_token}"),          // missing scheme & host
+        format!("senzmedia:{valid_token}"), // authority-form missing host/path
+        format!("senzmedia://localhost:1420/{valid_token}"), // unexpected port
+        format!("http://localhost/{valid_token}"), // wrong scheme
+        format!("senzmedia://otherhost/{valid_token}"), // wrong host
+        format!("senzmedia://localhost/{valid_token}/extra"), // extra segment
+        format!("senzmedia://localhost/{valid_token}?a=1"), // query string
+        format!("senzmedia://localhost/{}", valid_token.to_uppercase()), // uppercase hex
+        "senzmedia://localhost/../etc/passwd".to_string(),
+    ];
+    for raw in rejected_uris {
+        let uri: tauri::http::Uri = raw.parse().expect("parse rejected uri");
+        assert!(
+            extract_validated_grant_id(&uri).is_none(),
+            "URI '{raw}' must be rejected"
+        );
+    }
+
+    // Trusted origin derivation from Tauri config (never wildcard, never external host)
+    let dev_url = url::Url::parse("http://localhost:1420/index.html").expect("dev url");
+    assert_eq!(
+        derive_trusted_app_origin(Some(&dev_url), true),
+        "http://localhost:1420"
+    );
+    assert_eq!(
+        derive_trusted_app_origin(Some(&dev_url), false),
+        DEFAULT_PROD_APP_ORIGIN
+    );
+    let untrusted_url = url::Url::parse("https://evil.example/app").expect("evil url");
+    assert_eq!(
+        derive_trusted_app_origin(Some(&untrusted_url), true),
+        DEFAULT_PROD_APP_ORIGIN
+    );
+    assert_eq!(
+        derive_trusted_app_origin(None, true),
+        DEFAULT_PROD_APP_ORIGIN
+    );
+}
