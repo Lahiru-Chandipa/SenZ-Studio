@@ -73,6 +73,11 @@ export function FeedbackBanner({
               <p className="font-mono-code mt-0.5 text-[10.5px] text-[var(--text-secondary)]">
                 Code: {error.code}
               </p>
+              {error.details ? (
+                <p className="font-mono-code mt-1 break-all text-[10px] text-[var(--text-muted)]">
+                  {error.details}
+                </p>
+              ) : null}
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">

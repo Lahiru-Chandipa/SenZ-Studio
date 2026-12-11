@@ -38,14 +38,15 @@ impl DatabaseManager {
 
     /// Creates a structured project directory with `project.db`, registers it in `app.db`,
     /// closes any previously open project cleanly, and activates the new project.
+    ///
+    /// Initializes the new project BEFORE closing the currently active project so a failed
+    /// creation never drops the user's open project or leaves an orphan folder behind.
     pub async fn create_project(
         &self,
         project_dir: impl Into<PathBuf>,
         config: ProjectConfig,
     ) -> AppResult<ProjectDb> {
         let project_dir = project_dir.into();
-        self.close_active_project().await?;
-
         let project_db = ProjectDb::create_in_dir(&project_dir, config.clone()).await?;
         let now = Utc::now().to_rfc3339();
         let entry = ProjectRegistryEntry {
@@ -61,10 +62,19 @@ impl DatabaseManager {
             created_at: config.created_at,
             updated_at: config.updated_at,
         };
-        self.global.upsert_project(entry).await?;
+        if let Err(err) = self.global.upsert_project(entry).await {
+            let _ = project_db.close().await;
+            let _ = std::fs::remove_dir_all(&project_dir);
+            return Err(err);
+        }
 
-        let mut guard = self.active_project.write().await;
-        *guard = Some(project_db.clone());
+        let previous = {
+            let mut guard = self.active_project.write().await;
+            guard.replace(project_db.clone())
+        };
+        if let Some(prev_db) = previous {
+            let _ = prev_db.close().await;
+        }
         Ok(project_db)
     }
 
@@ -72,7 +82,15 @@ impl DatabaseManager {
     /// updates `last_opened_at` in `app.db`, and returns the active `ProjectDb`.
     pub async fn open_project(&self, project_dir: impl Into<PathBuf>) -> AppResult<ProjectDb> {
         let project_dir = project_dir.into();
-        self.close_active_project().await?;
+        let previous_same_dir = {
+            let guard = self.active_project.read().await;
+            guard
+                .as_ref()
+                .is_some_and(|active| active.project_dir() == project_dir.as_path())
+        };
+        if previous_same_dir {
+            self.close_active_project().await?;
+        }
 
         let project_db = ProjectDb::open_in_dir(&project_dir).await?;
         if let Some(cfg) = project_db.get_project_config().await? {
@@ -105,9 +123,35 @@ impl DatabaseManager {
             }
         }
 
-        let mut guard = self.active_project.write().await;
-        *guard = Some(project_db.clone());
+        let previous = {
+            let mut guard = self.active_project.write().await;
+            guard.replace(project_db.clone())
+        };
+        if let Some(prev_db) = previous {
+            let _ = prev_db.close().await;
+        }
         Ok(project_db)
+    }
+
+    /// Cleans up a newly created project if post-creation draft persistence fails,
+    /// ensuring no orphaned directory or registry row remains.
+    pub async fn rollback_created_project(&self, project_id: &str, project_dir: &std::path::Path) {
+        let to_close = {
+            let mut guard = self.active_project.write().await;
+            if guard
+                .as_ref()
+                .is_some_and(|active| active.project_dir() == project_dir)
+            {
+                guard.take()
+            } else {
+                None
+            }
+        };
+        if let Some(db) = to_close {
+            let _ = db.close().await;
+        }
+        let _ = self.global.delete_project(project_id.to_string()).await;
+        let _ = std::fs::remove_dir_all(project_dir);
     }
 
     pub async fn active_project(&self) -> Option<ProjectDb> {

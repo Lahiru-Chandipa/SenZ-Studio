@@ -8,6 +8,7 @@ use senz_studio_lib::db::connection::open_configured_connection;
 use senz_studio_lib::db::migrations::{PROJECT_MIGRATIONS, apply_migrations};
 use senz_studio_lib::db::{DatabaseManager, GlobalDb, project_repo};
 use senz_studio_lib::domain::project::{ProjectConfig, ProjectRegistryEntry, RankingConfig};
+use senz_studio_lib::domain::ranking::{ClipPositionOffsets, RankingClipProperties};
 use senz_studio_lib::domain::time::RationalFps;
 use senz_studio_lib::error::AppError;
 use senz_studio_lib::media::binary_resolver::BinaryResolver;
@@ -20,7 +21,10 @@ use senz_studio_lib::media::local_import::{
 use senz_studio_lib::media::persistence::{
     import_local_media_paths_to_project, relink_external_media_asset,
 };
-use senz_studio_lib::services::project_service::{CreateProjectInput, ProjectService};
+use senz_studio_lib::services::project_service::{
+    CreateProjectFromDraftInput, CreateProjectInput, DraftMediaSourceInput, DraftRankingClipInput,
+    ProjectService, SaveProjectDraftInput,
+};
 use senz_studio_lib::services::ranking_service::RankingService;
 use tokio::process::Command;
 
@@ -871,6 +875,287 @@ async fn ranking_slot_direct_import_and_missing_media_relink_preserve_slot_assig
         reopened_healed.ranking_clips[1].media_asset_id.as_deref(),
         Some(asset_id.as_str())
     );
+
+    service.db_manager().shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn create_project_from_ranking_draft_persists_settings_deduplicated_media_slots_and_restores_on_reopen()
+ {
+    let ws = IsolatedMediaDir::new("draft_to_project_full");
+    let service = make_isolated_project_service(&ws).await;
+    let metadata_service = MediaMetadataService::default();
+
+    let source_dir = ws.path().join("external");
+    fs::create_dir_all(&source_dir).expect("create external source dir");
+    let img_path = source_dir.join("banner.png");
+    let wav_path = source_dir.join("sfx-clip.wav");
+    fs::copy(fixtures_dir().join("images/sample-1x1.png"), &img_path).expect("copy png");
+    fs::copy(fixtures_dir().join("audio/sample-silence.wav"), &wav_path).expect("copy wav");
+
+    let slot_1_props = RankingClipProperties {
+        position: ClipPositionOffsets {
+            top: 18,
+            right: -6,
+            left: 4,
+            bottom: 0,
+        },
+        ..Default::default()
+    };
+    let slot_3_props = RankingClipProperties {
+        position: ClipPositionOffsets {
+            top: -12,
+            right: 0,
+            left: 0,
+            bottom: 8,
+        },
+        ..Default::default()
+    };
+
+    // 1. Save complete temporary draft as Project 1 (sharing img_path across Rank 1 & Rank 3)
+    let created = service
+        .create_project_from_ranking_draft(
+            CreateProjectFromDraftInput {
+                project: CreateProjectInput {
+                    name: "Draft Promoted Project".to_string(),
+                    folder_slug: Some("draft-promoted".to_string()),
+                    width: Some(1080),
+                    height: Some(1920),
+                    fps_num: Some(30),
+                    fps_den: Some(1),
+                    background_color: Some("#111317".to_string()),
+                },
+                ranking: SaveProjectDraftInput {
+                    name: None,
+                    ranking_title: Some("Top 3 Promoted Clips".to_string()),
+                    video_height_percent: Some(85),
+                    background_color: Some("#111317".to_string()),
+                    enable_caption: Some(true),
+                    custom_playback_order: Some(true),
+                    playback_mode: Some("shuffle".to_string()),
+                },
+                media_sources: vec![
+                    DraftMediaSourceInput {
+                        temp_id: "temp-img".to_string(),
+                        file_path: img_path.to_string_lossy().into_owned(),
+                    },
+                    DraftMediaSourceInput {
+                        temp_id: "temp-wav".to_string(),
+                        file_path: wav_path.to_string_lossy().into_owned(),
+                    },
+                ],
+                ranking_clips: vec![
+                    DraftRankingClipInput {
+                        rank_number: 1,
+                        playback_order: 2,
+                        temp_media_id: Some("temp-img".to_string()),
+                        start_us: 0,
+                        end_us: 3_000_000,
+                        volume: 0.7,
+                        title_text: "First Place".to_string(),
+                        properties: slot_1_props.clone(),
+                    },
+                    DraftRankingClipInput {
+                        rank_number: 2,
+                        playback_order: 0,
+                        temp_media_id: Some("temp-wav".to_string()),
+                        start_us: 0,
+                        end_us: 50_000,
+                        volume: 1.25,
+                        title_text: "Second Place".to_string(),
+                        properties: RankingClipProperties::default(),
+                    },
+                    DraftRankingClipInput {
+                        rank_number: 3,
+                        playback_order: 1,
+                        temp_media_id: Some("temp-img".to_string()),
+                        start_us: 500_000,
+                        end_us: 2_500_000,
+                        volume: 1.0,
+                        title_text: "Third Place".to_string(),
+                        properties: slot_3_props.clone(),
+                    },
+                ],
+            },
+            &metadata_service,
+        )
+        .await
+        .expect("promote temporary draft to new project");
+
+    // Verify structured directory layout including assets/, assets/imported/, backups/, project.db, project.json
+    let proj_dir = ws.path().join("projects/draft-promoted");
+    assert!(proj_dir.join("project.db").is_file());
+    assert!(proj_dir.join("project.json").is_file());
+    assert!(proj_dir.join("assets").is_dir());
+    assert!(proj_dir.join("assets/imported").is_dir());
+    assert!(proj_dir.join("backups").is_dir());
+    assert_eq!(created.schema_version, 3);
+    assert_eq!(
+        created.media_assets.len(),
+        2,
+        "shared asset must not create duplicate media_assets records"
+    );
+    assert_eq!(created.ranking_clips.len(), 3);
+    assert_eq!(
+        created.ranking_clips[0].media_asset_id,
+        created.ranking_clips[2].media_asset_id
+    );
+
+    // 2. Close and reopen Project 1 -> every setting, slot, media assignment, and playback order restores identically
+    service.close_project().await.expect("close project 1");
+    let reopened = service
+        .open_project(&created.config.id)
+        .await
+        .expect("reopen project 1");
+    assert_eq!(reopened.ranking_config.title_text, "Top 3 Promoted Clips");
+    assert_eq!(reopened.ranking_config.video_height_percent, 85);
+    assert_eq!(reopened.config.background_color, "#111317");
+    assert!(reopened.ranking_config.enable_caption);
+    assert!(reopened.ranking_config.custom_playback_order);
+    assert_eq!(reopened.ranking_config.playback_mode, "shuffle");
+    assert_eq!(reopened.media_assets.len(), 2);
+    assert_eq!(reopened.ranking_clips.len(), 3);
+    assert_eq!(reopened.ranking_clips[0].playback_order, 2);
+    assert_eq!(reopened.ranking_clips[0].title_text, "First Place");
+    assert!((reopened.ranking_clips[0].volume - 0.7).abs() < f64::EPSILON);
+    assert_eq!(
+        RankingClipProperties::from_json_validated(&reopened.ranking_clips[0].properties_json)
+            .expect("slot 1 props"),
+        slot_1_props
+    );
+    assert_eq!(reopened.ranking_clips[1].playback_order, 0);
+    assert_eq!(reopened.ranking_clips[1].title_text, "Second Place");
+    assert_eq!(reopened.ranking_clips[2].playback_order, 1);
+    assert_eq!(reopened.ranking_clips[2].start_us, 500_000);
+    assert_eq!(
+        RankingClipProperties::from_json_validated(&reopened.ranking_clips[2].properties_json)
+            .expect("slot 3 props"),
+        slot_3_props
+    );
+
+    // 3. Create Project 2 with NO media -> assets/ dir still provisioned, and switching projects never mixes state
+    let empty_media_proj = service
+        .create_project_from_ranking_draft(
+            CreateProjectFromDraftInput {
+                project: CreateProjectInput {
+                    name: "Empty Media Draft".to_string(),
+                    folder_slug: Some("empty-media-draft".to_string()),
+                    width: None,
+                    height: None,
+                    fps_num: None,
+                    fps_den: None,
+                    background_color: None,
+                },
+                ranking: SaveProjectDraftInput {
+                    ranking_title: Some("No Media Yet".to_string()),
+                    ..Default::default()
+                },
+                media_sources: vec![],
+                ranking_clips: vec![],
+            },
+            &metadata_service,
+        )
+        .await
+        .expect("create empty-media project");
+    assert!(ws.path().join("projects/empty-media-draft/assets").is_dir());
+    assert!(empty_media_proj.media_assets.is_empty());
+    assert_eq!(empty_media_proj.ranking_clips.len(), 2);
+
+    // Switch back to Project 1 and verify Project 1's 2 media assets & 3 clips are completely isolated & intact
+    let switched_back = service
+        .open_project(&created.config.id)
+        .await
+        .expect("switch back to project 1");
+    assert_eq!(switched_back.media_assets.len(), 2);
+    assert_eq!(switched_back.ranking_clips.len(), 3);
+
+    service.db_manager().shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn create_project_from_ranking_draft_rolls_back_completely_on_failure_leaving_no_orphan_folder()
+ {
+    let ws = IsolatedMediaDir::new("draft_to_project_rollback");
+    let service = make_isolated_project_service(&ws).await;
+    let metadata_service = MediaMetadataService::default();
+
+    // 1. Attempt to promote a draft referencing a missing local media file -> MUST fail AND roll back completely
+    let failed = service
+        .create_project_from_ranking_draft(
+            CreateProjectFromDraftInput {
+                project: CreateProjectInput {
+                    name: "Rollback Check".to_string(),
+                    folder_slug: Some("rollback-check".to_string()),
+                    width: None,
+                    height: None,
+                    fps_num: None,
+                    fps_den: None,
+                    background_color: None,
+                },
+                ranking: SaveProjectDraftInput::default(),
+                media_sources: vec![DraftMediaSourceInput {
+                    temp_id: "temp-missing".to_string(),
+                    file_path: ws
+                        .path()
+                        .join("does-not-exist.mp4")
+                        .to_string_lossy()
+                        .into_owned(),
+                }],
+                ranking_clips: vec![DraftRankingClipInput {
+                    rank_number: 1,
+                    playback_order: 0,
+                    temp_media_id: Some("temp-missing".to_string()),
+                    start_us: 0,
+                    end_us: 1_000_000,
+                    volume: 1.0,
+                    title_text: String::new(),
+                    properties: RankingClipProperties::default(),
+                }],
+            },
+            &metadata_service,
+        )
+        .await;
+    assert!(matches!(failed, Err(AppError::InvalidMediaFile(_))));
+
+    // Verify ZERO orphan directory and ZERO dangling registry row remain
+    assert!(
+        !ws.path().join("projects/rollback-check").exists(),
+        "failed draft promotion must remove partial project directory"
+    );
+    assert!(
+        service
+            .list_projects(None)
+            .await
+            .expect("list projects")
+            .is_empty()
+    );
+
+    // 2. Retrying immediately with the exact same name & folder slug after removing the missing source succeeds!
+    let retried = service
+        .create_project_from_ranking_draft(
+            CreateProjectFromDraftInput {
+                project: CreateProjectInput {
+                    name: "Rollback Check".to_string(),
+                    folder_slug: Some("rollback-check".to_string()),
+                    width: None,
+                    height: None,
+                    fps_num: None,
+                    fps_den: None,
+                    background_color: None,
+                },
+                ranking: SaveProjectDraftInput {
+                    ranking_title: Some("Clean Retry".to_string()),
+                    ..Default::default()
+                },
+                media_sources: vec![],
+                ranking_clips: vec![],
+            },
+            &metadata_service,
+        )
+        .await
+        .expect("retry with same slug succeeds cleanly after rollback");
+    assert_eq!(retried.config.name, "Rollback Check");
+    assert_eq!(retried.ranking_config.title_text, "Clean Retry");
 
     service.db_manager().shutdown().await.expect("shutdown");
 }

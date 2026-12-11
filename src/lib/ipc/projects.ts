@@ -1,9 +1,11 @@
 import { z } from "zod";
 import {
+  CreateProjectFromDraftInputSchema,
   CreateProjectInputSchema,
   ProjectDetailsSchema,
   ProjectRegistryEntrySchema,
   SaveProjectDraftInputSchema,
+  type CreateProjectFromDraftInput,
   type CreateProjectInput,
   type ProjectDetails,
   type ProjectRegistryEntry,
@@ -31,6 +33,17 @@ function parseRequest<T>(schema: z.ZodType<T>, input: T): T {
 export async function createProject(input: CreateProjectInput): Promise<ProjectDetails> {
   const validInput = parseRequest(CreateProjectInputSchema, input);
   return invokeValidated("create_project", { input: validInput }, ProjectDetailsSchema);
+}
+
+export async function createProjectFromRankingDraft(
+  input: CreateProjectFromDraftInput,
+): Promise<ProjectDetails> {
+  const validInput = parseRequest(CreateProjectFromDraftInputSchema, input);
+  return invokeValidated(
+    "create_project_from_ranking_draft",
+    { input: validInput },
+    ProjectDetailsSchema,
+  );
 }
 
 export async function listProjects(limit?: number): Promise<ProjectRegistryEntry[]> {

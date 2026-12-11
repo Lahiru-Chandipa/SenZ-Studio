@@ -34,8 +34,8 @@ describe("SenZ Studio application shell and navigation", () => {
     expect(screen.getByText("Playback Order")).toBeInTheDocument();
     expect(screen.getByText("Preview Empty")).toBeInTheDocument();
 
-    // Verify unimplemented media/export actions remain honestly disabled, while Save as Draft & Recently Created are active
-    expect(screen.getByRole("button", { name: "Add More Video" })).toBeDisabled();
+    // Verify unimplemented export/URL download actions remain honestly disabled, while project-less draft editing & Save as Draft are active
+    expect(screen.getByRole("button", { name: "Add More Video" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Save as Draft" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Recently Created" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Generate Video Ranking" })).toBeDisabled();

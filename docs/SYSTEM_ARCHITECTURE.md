@@ -104,9 +104,9 @@ SenZ-Studio/
 │   │   ├── home/                # HomePage, ToolCard, original offline ToolArtwork
 │   │   ├── projects/            # LibraryPage (Project Hub) & CreateProjectForm
 │   │   ├── coming-soon/         # ComingSoonPage for planned tools and utility sections
-│   │   └── video-ranking/       # VideoRankingPage, RecentlyCreatedDrawer, ClipImportSection, RankingClipCard, Preview
+│   │   └── video-ranking/       # VideoRankingPage, RecentlyCreatedDrawer, ProjectMediaStrip (collapsible), ProjectMediaPicker, ClipImportSection, RankingClipCard, RankingClipConfigTabs, PlaybackOrderSection, Preview
 │   ├── styles/tokens.css        # Design tokens & Tailwind CSS v4 theme
-│   ├── stores/                  # Zustand stores (projectStore.ts; timeline/undo store planned for M3)
+│   ├── stores/                  # Zustand stores (projectStore.ts, draftRankingStore.ts; timeline/undo store planned for M3)
 │   └── lib/                     # ipc/ (typed Tauri wrappers: client, projects, media, ranking), schemas/ (Zod DTOs: time, project, media, ranking); composition/ (planned)
 └── src-tauri/                   # Rust Backend (Tauri 2)
     ├── Cargo.toml               # Rust crate manifest + [[test]] targets into ../tests/
@@ -140,7 +140,9 @@ SenZ-Studio/
   - `thumbnails/`, `waveforms/`, `proxies/` — Regenerable media caches kept outside the project directory.
 
 ### 4.2 Project Lifecycle Operations
-1. **Create:** Rust allocates UUID + `<ProjectDir>`, creates subdirectories (`assets/`, `backups/`), initializes `project.db` via project migrations, writes `project.json`, and registers the project path in `app.db` (`project_registry`) inside an atomic global transaction.
+1. **Create (Direct or From Project-less Video Ranking Draft):**
+   - **Direct Create:** Rust allocates UUID + `<ProjectDir>`, creates subdirectories (`assets/`, `assets/imported/`, `backups/`), initializes `project.db` via project migrations, writes `project.json`, and registers the project path in `app.db` (`project_registry`) inside an atomic global transaction. If any initialization step fails, any newly created partial `<ProjectDir>` is removed cleanly and any currently active project remains intact.
+   - **Project-less Video Ranking Draft Promotion (`create_project_from_ranking_draft`):** Users may open **Video Ranking** without an active project and work inside an explicit temporary draft session (`src/stores/draftRankingStore.ts`, strictly separated from persisted `useProjectStore.activeProject`). When the user clicks **Save as Draft**, the UI opens a project creation flow and submits the complete draft to Rust. `ProjectService::create_project_from_ranking_draft` pre-validates all inputs, provisions `<ProjectDir>` (`assets/`, `assets/imported/`, `backups/`) + `project.db` (migrations `0001`–`0003`), imports and SHA-256-deduplicates all referenced local media files, and atomically commits `project_config`, `ranking_configs`, all `ranking_clips`, and `project.json` in a single `BEGIN IMMEDIATE` transaction. If any step fails, `DatabaseManager::rollback_created_project` deletes the registry entry and `<ProjectDir>`, and the frontend preserves the temporary draft intact with the exact error.
 2. **Open:**
    - Look up `<ProjectDir>` in `app.db` (or open an external `<ProjectDir>` folder directly and upsert into `project_registry`).
    - Verify `project.db` exists and passes schema migration checks; acquire active `ProjectDb` handle.

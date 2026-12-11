@@ -2,19 +2,23 @@ import { create } from "zustand";
 import { IpcError, isTauriRuntime, normalizeIpcError } from "../lib/ipc/client";
 import * as mediaIpc from "../lib/ipc/media";
 import * as projectIpc from "../lib/ipc/projects";
+import * as rankingIpc from "../lib/ipc/ranking";
 import type {
   ImportLocalMediaInput,
   ImportedMediaItem,
   MediaAsset,
+  MediaKind,
   RejectedLocalMedia,
   ValidatedLocalMedia,
 } from "../lib/schemas/media";
 import type {
+  CreateProjectFromDraftInput,
   CreateProjectInput,
   ProjectDetails,
   ProjectRegistryEntry,
   SaveProjectDraftInput,
 } from "../lib/schemas/project";
+import type { RankingClip, UpdateRankingClipInput } from "../lib/schemas/ranking";
 
 export type LocalMediaSelectionOutcome =
   | { mode: "cancelled" }
@@ -34,6 +38,20 @@ export type LocalMediaSelectionOutcome =
       error: IpcError;
     };
 
+export type SlotMediaImportOutcome =
+  | { mode: "cancelled" }
+  | {
+      mode: "assigned";
+      projectName: string;
+      imported: ImportedMediaItem[];
+      rejected: RejectedLocalMedia[];
+      updatedClip: RankingClip | null;
+    }
+  | {
+      mode: "error";
+      error: IpcError;
+    };
+
 export interface ProjectStoreState {
   projects: ProjectRegistryEntry[];
   activeProject: ProjectDetails | null;
@@ -41,17 +59,36 @@ export interface ProjectStoreState {
   isLoadingProjects: boolean;
   isMutating: boolean;
   isImportingMedia: boolean;
+  mutatingSlotIds: Record<string, boolean>;
   error: IpcError | null;
   notice: string | null;
 
   loadProjects: (limit?: number) => Promise<void>;
   refreshActiveProject: () => Promise<void>;
   createProject: (input: CreateProjectInput) => Promise<ProjectDetails | null>;
+  saveTemporaryDraftAsProject: (
+    input: CreateProjectFromDraftInput,
+  ) => Promise<ProjectDetails | null>;
   openProject: (projectId: string) => Promise<ProjectDetails | null>;
   closeProject: () => Promise<boolean>;
   saveDraft: (input: SaveProjectDraftInput) => Promise<ProjectDetails | null>;
   importLocalMedia: (input?: ImportLocalMediaInput) => Promise<LocalMediaSelectionOutcome>;
   relinkProjectMedia: (assetId: string) => Promise<MediaAsset | null>;
+  addRankingSlot: () => Promise<RankingClip[] | null>;
+  assignMediaToSlot: (clipId: string, mediaAssetId: string | null) => Promise<RankingClip | null>;
+  importAndAssignMediaToSlot: (
+    clipId: string,
+    allowedKinds?: readonly MediaKind[],
+  ) => Promise<SlotMediaImportOutcome>;
+  updateRankingSlot: (
+    input: UpdateRankingClipInput,
+    options?: { silentNotice?: boolean },
+  ) => Promise<RankingClip | null>;
+  reorderRankingSlots: (
+    orderedClipIds: readonly string[],
+    updateRankNumbers?: boolean,
+  ) => Promise<RankingClip[] | null>;
+  deleteRankingSlot: (clipId: string) => Promise<RankingClip[] | null>;
   upsertProjectMediaAssets: (assets: readonly MediaAsset[]) => void;
   replaceProjectMediaAsset: (updated: MediaAsset) => void;
   clearError: () => void;
@@ -77,6 +114,30 @@ function mergeMediaAssetsNewestFirst(
   return [...incoming, ...remaining];
 }
 
+function replaceSingleRankingClip(
+  existing: readonly RankingClip[],
+  updated: RankingClip,
+): RankingClip[] {
+  const found = existing.some((clip) => clip.id === updated.id);
+  if (!found) {
+    return [...existing, updated].sort((a, b) => a.rank_number - b.rank_number);
+  }
+  return existing.map((clip) => (clip.id === updated.id ? updated : clip));
+}
+
+function setSlotMutating(
+  prev: Record<string, boolean>,
+  clipId: string,
+  busy: boolean,
+): Record<string, boolean> {
+  if (busy) {
+    return { ...prev, [clipId]: true };
+  }
+  const next = { ...prev };
+  delete next[clipId];
+  return next;
+}
+
 const INITIAL_STATE = {
   projects: [] as ProjectRegistryEntry[],
   activeProject: null as ProjectDetails | null,
@@ -84,6 +145,7 @@ const INITIAL_STATE = {
   isLoadingProjects: false,
   isMutating: false,
   isImportingMedia: false,
+  mutatingSlotIds: {} as Record<string, boolean>,
   error: null as IpcError | null,
   notice: null as string | null,
 };
@@ -128,6 +190,27 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         hasLoadedProjects: true,
         isMutating: false,
         notice: `Created project "${details.config.name}".`,
+      }));
+      return details;
+    } catch (err: unknown) {
+      set({
+        error: normalizeIpcError(err),
+        isMutating: false,
+      });
+      return null;
+    }
+  },
+
+  saveTemporaryDraftAsProject: async (input) => {
+    set({ isMutating: true, error: null, notice: null });
+    try {
+      const details = await projectIpc.createProjectFromRankingDraft(input);
+      set((state) => ({
+        activeProject: details,
+        projects: upsertProjectSummaryFirst(state.projects, details.summary),
+        hasLoadedProjects: true,
+        isMutating: false,
+        notice: `Saved draft as project "${details.config.name}".`,
       }));
       return details;
     } catch (err: unknown) {
@@ -331,6 +414,252 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     } catch (err: unknown) {
       const normalized = normalizeIpcError(err);
       set({ error: normalized });
+      return null;
+    }
+  },
+
+  addRankingSlot: async () => {
+    set({ isMutating: true, error: null });
+    try {
+      const clips = await rankingIpc.addRankingClip();
+      const addedRank = clips[clips.length - 1]?.rank_number ?? clips.length;
+      set((state) => ({
+        activeProject: state.activeProject
+          ? {
+              ...state.activeProject,
+              ranking_clips: clips,
+            }
+          : state.activeProject,
+        isMutating: false,
+        notice: `Added Video Rank ${addedRank}.`,
+      }));
+      return clips;
+    } catch (err: unknown) {
+      set({
+        error: normalizeIpcError(err),
+        isMutating: false,
+      });
+      return null;
+    }
+  },
+
+  assignMediaToSlot: async (clipId, mediaAssetId) => {
+    set((state) => ({
+      mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, clipId, true),
+      error: null,
+    }));
+    try {
+      const updated = await rankingIpc.assignMediaToRankingClip({
+        clip_id: clipId,
+        media_asset_id: mediaAssetId,
+      });
+      set((state) => {
+        if (!state.activeProject) {
+          return {
+            mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, clipId, false),
+          };
+        }
+        const assignedAsset = mediaAssetId
+          ? state.activeProject.media_assets.find((a) => a.id === mediaAssetId)
+          : null;
+        const notice = mediaAssetId
+          ? assignedAsset
+            ? `Assigned "${assignedAsset.display_name}" to Video Rank ${updated.rank_number}.`
+            : `Assigned media to Video Rank ${updated.rank_number}.`
+          : `Removed media from Video Rank ${updated.rank_number}.`;
+        return {
+          activeProject: {
+            ...state.activeProject,
+            ranking_clips: replaceSingleRankingClip(state.activeProject.ranking_clips, updated),
+          },
+          mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, clipId, false),
+          notice,
+        };
+      });
+      return updated;
+    } catch (err: unknown) {
+      const normalized = normalizeIpcError(err);
+      set((state) => ({
+        mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, clipId, false),
+        error: normalized,
+      }));
+      return null;
+    }
+  },
+
+  importAndAssignMediaToSlot: async (clipId, allowedKinds) => {
+    const active = get().activeProject;
+    if (!active) {
+      const err = new IpcError(
+        "NOT_FOUND",
+        "Open or create a project before assigning media to a ranking slot.",
+        false,
+      );
+      set({ error: err });
+      return { mode: "error", error: err };
+    }
+
+    set((state) => ({
+      isImportingMedia: true,
+      mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, clipId, true),
+      error: null,
+    }));
+    try {
+      const outcome = await rankingIpc.importAndAssignMediaToRankingClip({
+        clip_id: clipId,
+        ...(allowedKinds && allowedKinds.length > 0 ? { allowed_kinds: [...allowedKinds] } : {}),
+      });
+      if (outcome.cancelled) {
+        set((state) => ({
+          isImportingMedia: false,
+          mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, clipId, false),
+        }));
+        return { mode: "cancelled" };
+      }
+
+      const projectName = active.config.name;
+      const importedAssets = outcome.imported.map((item) => item.asset);
+      const firstImported = outcome.imported[0];
+      const firstRejected = outcome.rejected[0];
+
+      set((state) => {
+        if (!state.activeProject) {
+          return {
+            isImportingMedia: false,
+            mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, clipId, false),
+          };
+        }
+        const nextMediaAssets =
+          importedAssets.length > 0
+            ? mergeMediaAssetsNewestFirst(state.activeProject.media_assets, importedAssets)
+            : state.activeProject.media_assets;
+        const nextClips = outcome.updated_clip
+          ? replaceSingleRankingClip(state.activeProject.ranking_clips, outcome.updated_clip)
+          : state.activeProject.ranking_clips;
+
+        let notice: string | null = state.notice;
+        if (firstImported && outcome.updated_clip) {
+          notice = firstImported.deduplicated
+            ? `Reused "${firstImported.asset.display_name}" from "${projectName}" and assigned to Video Rank ${outcome.updated_clip.rank_number}.`
+            : `Saved "${firstImported.asset.display_name}" to "${projectName}" and assigned to Video Rank ${outcome.updated_clip.rank_number}.`;
+        }
+
+        return {
+          activeProject: {
+            ...state.activeProject,
+            media_assets: nextMediaAssets,
+            ranking_clips: nextClips,
+          },
+          isImportingMedia: false,
+          mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, clipId, false),
+          notice,
+          error: firstRejected
+            ? new IpcError(firstRejected.code, firstRejected.message, false)
+            : null,
+        };
+      });
+
+      return {
+        mode: "assigned",
+        projectName,
+        imported: outcome.imported,
+        rejected: outcome.rejected,
+        updatedClip: outcome.updated_clip,
+      };
+    } catch (err: unknown) {
+      const normalized = normalizeIpcError(err);
+      set((state) => ({
+        isImportingMedia: false,
+        mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, clipId, false),
+        error: normalized,
+      }));
+      return { mode: "error", error: normalized };
+    }
+  },
+
+  updateRankingSlot: async (input, options) => {
+    set((state) => ({
+      mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, input.clip_id, true),
+      error: null,
+    }));
+    try {
+      const updated = await rankingIpc.updateRankingClip(input);
+      set((state) => ({
+        activeProject: state.activeProject
+          ? {
+              ...state.activeProject,
+              ranking_clips: replaceSingleRankingClip(state.activeProject.ranking_clips, updated),
+            }
+          : state.activeProject,
+        mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, input.clip_id, false),
+        ...(options?.silentNotice
+          ? {}
+          : { notice: `Updated Video Rank ${updated.rank_number} settings.` }),
+      }));
+      return updated;
+    } catch (err: unknown) {
+      const normalized = normalizeIpcError(err);
+      set((state) => ({
+        mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, input.clip_id, false),
+        error: normalized,
+      }));
+      return null;
+    }
+  },
+
+  reorderRankingSlots: async (orderedClipIds, updateRankNumbers = false) => {
+    set({ isMutating: true, error: null });
+    try {
+      const clips = await rankingIpc.reorderRankingClips({
+        ordered_clip_ids: [...orderedClipIds],
+        update_rank_numbers: updateRankNumbers,
+      });
+      set((state) => ({
+        activeProject: state.activeProject
+          ? {
+              ...state.activeProject,
+              ranking_clips: clips,
+            }
+          : state.activeProject,
+        isMutating: false,
+        notice: updateRankNumbers ? "Updated ranking slot order." : "Updated playback order.",
+      }));
+      return clips;
+    } catch (err: unknown) {
+      set({
+        error: normalizeIpcError(err),
+        isMutating: false,
+      });
+      return null;
+    }
+  },
+
+  deleteRankingSlot: async (clipId) => {
+    set((state) => ({
+      isMutating: true,
+      mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, clipId, true),
+      error: null,
+    }));
+    try {
+      const clips = await rankingIpc.deleteRankingClip(clipId);
+      set((state) => ({
+        activeProject: state.activeProject
+          ? {
+              ...state.activeProject,
+              ranking_clips: clips,
+            }
+          : state.activeProject,
+        isMutating: false,
+        mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, clipId, false),
+        notice: "Deleted ranking slot. Project Media assets were preserved.",
+      }));
+      return clips;
+    } catch (err: unknown) {
+      set((state) => ({
+        error: normalizeIpcError(err),
+        isMutating: false,
+        mutatingSlotIds: setSlotMutating(state.mutatingSlotIds, clipId, false),
+      }));
       return null;
     }
   },

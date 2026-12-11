@@ -13,6 +13,9 @@ interface CreateProjectFormProps {
   onSubmit: (input: CreateProjectInput) => Promise<void>;
   onCancel?: () => void;
   compact?: boolean;
+  initialName?: string;
+  titleLabel?: string;
+  submitLabel?: string;
 }
 
 const FPS_OPTIONS = [30, 60] as const;
@@ -22,8 +25,11 @@ export function CreateProjectForm({
   onSubmit,
   onCancel,
   compact = false,
+  initialName = "",
+  titleLabel = "Create New Project",
+  submitLabel = "Create Project",
 }: CreateProjectFormProps) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(initialName);
   const [folderSlug, setFolderSlug] = useState("");
   const [presetId, setPresetId] = useState<CanvasPreset["id"]>("vertical");
   const [fpsNum, setFpsNum] = useState<(typeof FPS_OPTIONS)[number]>(30);
@@ -72,7 +78,7 @@ export function CreateProjectForm({
             aria-hidden="true"
           />
           <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
-            Create New Project
+            {titleLabel}
           </h2>
         </div>
 
@@ -210,7 +216,7 @@ export function CreateProjectForm({
           </Button>
         ) : null}
         <Button type="submit" variant="primary" size="sm" disabled={isSubmitting}>
-          {isSubmitting ? "Creating..." : "Create Project"}
+          {isSubmitting ? "Creating..." : submitLabel}
         </Button>
       </div>
     </form>

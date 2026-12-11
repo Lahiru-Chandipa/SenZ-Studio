@@ -37,8 +37,9 @@ Traditional NLEs (Premiere, DaVinci Resolve, Final Cut) require tedious manual d
 
 The first complete, shippable product workflow consists of nine sequential user capabilities:
 
-### 4.1 Create a Project
-- Create a named project from the Project Hub (allocating a structured project directory with its own `project.db` and registering it in `app.db`).
+### 4.1 Create a Project (or Start in Project-less Video Ranking Draft Mode)
+- Create a named project from the Project Hub (allocating a structured project directory with `project.db`, `project.json`, `assets/`, and `backups/`, and registering it in `app.db`).
+- Alternatively, start directly inside **Video Ranking** without first creating or opening a project: edit global settings, import local media, configure/add/remove/reorder independent ranking slots inside an explicit temporary draft session, and click **Save as Draft** to name/create a new project and persist the complete draft atomically (preserving the draft untouched if creation or persistence fails).
 - Configure canvas preset:
   - Vertical (`1080x1920`, 9:16 — default for ranking Shorts/Reels)
   - Horizontal (`1920x1080`, 16:9)

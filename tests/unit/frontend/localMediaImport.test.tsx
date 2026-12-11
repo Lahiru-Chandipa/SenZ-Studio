@@ -479,14 +479,13 @@ describe("Local media import & FFprobe IPC contracts and UI integration", () => 
     expect(await screen.findByText(/Relinked "moved-clip-found.mp4"/)).toBeInTheDocument();
     expect(screen.queryByText("Missing File")).not.toBeInTheDocument();
 
-    // Clicking Browse Files in active project invokes import_local_media_files and shows duplicate reuse state
-    await user.click(
-      screen.getByRole("button", { name: "Browse local files for Video Rank 1" }),
-    );
-    const statusBox = await screen.findByRole("status", {
-      name: "Selected local media for Video Rank 1",
-    });
-    expect(statusBox).toHaveTextContent(/Already in "Weather Ranking" · Reused existing Project Media asset/i);
+    // Clicking Import Media in active project invokes import_local_media_files and shows duplicate reuse confirmation
+    await user.click(screen.getByRole("button", { name: "Import Media" }));
+    expect(
+      await screen.findByText(
+        '"storm-clip.mp4" is already in "Weather Ranking" — reused existing Project Media asset.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it("shows empty Project Media when opening a project, saves new imports, preserves unsaved title edits, and surfaces DB errors", async () => {
@@ -519,7 +518,11 @@ describe("Local media import & FFprobe IPC contracts and UI integration", () => 
 
     render(<VideoRankingPage />);
 
-    // Empty Project Media section is immediately visible for active project
+    // Compact collapsible Project Media starts collapsed when healthy; clicking expands it
+    const toggleBtn = screen.getByRole("button", { name: "Toggle Project Media" });
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText(/No media saved to/i)).toBeInTheDocument();
 
     // User types an unsaved ranking title before importing media
@@ -527,10 +530,8 @@ describe("Local media import & FFprobe IPC contracts and UI integration", () => 
     await user.clear(titleInput);
     await user.type(titleInput, "Unsaved Working Title");
 
-    // Import succeeds -> saved confirmation notice + asset appears in Project Media + unsaved title stays intact!
-    await user.click(
-      screen.getByRole("button", { name: "Browse local files for Video Rank 1" }),
-    );
+    // Import succeeds via Import Media -> saved confirmation notice + asset appears in Project Media + unsaved title stays intact!
+    await user.click(screen.getByRole("button", { name: "Import Media" }));
     expect(
       await screen.findByText('Saved "storm-clip.mp4" to "Weather Ranking" (Project Media).'),
     ).toBeInTheDocument();

@@ -1,58 +1,317 @@
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ChevronDown,
   ChevronUp,
   Clapperboard,
+  Film,
+  Image,
   Maximize,
   MoreVertical,
+  Music,
   Play,
   Trash2,
   Volume2,
 } from "lucide-react";
+import { Badge } from "../../components/ui/Badge";
 import { SliderBar } from "../../components/ui/SliderBar";
-import { formatDurationSecondsUs, formatTimecodeUs } from "../../lib/schemas/media";
+import {
+  formatDurationSecondsUs,
+  formatMediaAssetSummary,
+  formatTimecodeUs,
+  type MediaAsset,
+} from "../../lib/schemas/media";
+import {
+  DEFAULT_RANKING_CLIP_PROPERTIES,
+  parseRankingClipProperties,
+  type RankingClip,
+  type RankingClipProperties,
+} from "../../lib/schemas/ranking";
+import { useDraftRankingStore } from "../../stores/draftRankingStore";
+import { useProjectStore } from "../../stores/projectStore";
 import { ClipImportSection, type ClipSelectedMedia } from "./ClipImportSection";
+import { RankingClipConfigTabs } from "./RankingClipConfigTabs";
 
-type ClipConfigTabId =
-  | "video-title"
-  | "number-appearance"
-  | "size-position"
-  | "voiceover"
-  | "animation-transition"
-  | "sound-effect";
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
-const CLIP_CONFIG_TABS: readonly { id: ClipConfigTabId; label: string }[] = [
-  { id: "video-title", label: "Video Title" },
-  { id: "number-appearance", label: "Number Appearance" },
-  { id: "size-position", label: "Size & Position" },
-  { id: "voiceover", label: "Voiceover" },
-  { id: "animation-transition", label: "Animation & Transition" },
-  { id: "sound-effect", label: "Sound Effect" },
-];
+function usToSecondsInput(us: number): string {
+  return (Math.max(0, us) / 1_000_000).toFixed(1);
+}
 
-const TIMELINE_TICKS = ["0.0s", "1.0s", "2.0s", "3.0s", "4.0s", "5.0s", "6.0s", "7.0s"] as const;
+function parseSecondsToUs(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return null;
+  }
+  return Math.round(parsed * 1_000_000);
+}
 
-const POSITION_SLIDERS = ["Top", "Right", "Left", "Bottom"] as const;
+function buildTimelineTicks(totalUs: number): string[] {
+  const safeTotal = totalUs > 0 ? totalUs : 7_000_000;
+  const ticks: string[] = [];
+  for (let i = 0; i < 8; i += 1) {
+    const tickUs = Math.round((safeTotal * i) / 7);
+    ticks.push(formatDurationSecondsUs(tickUs));
+  }
+  return ticks;
+}
+
+function MonitorKindIcon({ kind }: { kind: MediaAsset["kind"] }) {
+  if (kind === "video") {
+    return (
+      <Film
+        className="h-5 w-5 text-[var(--accent-primary-bright)]"
+        strokeWidth={1.65}
+        aria-hidden="true"
+      />
+    );
+  }
+  if (kind === "image") {
+    return (
+      <Image
+        className="h-5 w-5 text-[var(--track-ranking)]"
+        strokeWidth={1.65}
+        aria-hidden="true"
+      />
+    );
+  }
+  return (
+    <Music className="h-5 w-5 text-[var(--track-audio)]" strokeWidth={1.65} aria-hidden="true" />
+  );
+}
+
+interface SlotDraftState {
+  startSecText: string;
+  endSecText: string;
+  volumePercent: number;
+  titleText: string;
+  properties: RankingClipProperties;
+}
+
+function draftFromClip(clip: RankingClip | null): SlotDraftState {
+  if (!clip) {
+    return {
+      startSecText: "0.0",
+      endSecText: "0.0",
+      volumePercent: 100,
+      titleText: "",
+      properties: DEFAULT_RANKING_CLIP_PROPERTIES,
+    };
+  }
+  return {
+    startSecText: usToSecondsInput(clip.start_us),
+    endSecText: usToSecondsInput(clip.end_us),
+    volumePercent: Math.round(clip.volume * 100),
+    titleText: clip.title_text,
+    properties: parseRankingClipProperties(clip.properties_json),
+  };
+}
 
 interface RankingClipCardProps {
   rankNumber: number;
   defaultExpanded?: boolean;
+  /** Ranking slot record (persisted project slot OR temporary draft slot) */
+  clip?: RankingClip | null;
+  /** True when editing in an unsaved project-less temporary draft session */
+  isTemporarySession?: boolean;
+  /** Assigned Project Media asset for this slot */
+  assignedAsset?: MediaAsset | null;
+  /** All assets available in the current session/project */
+  projectAssets?: readonly MediaAsset[];
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  canDelete?: boolean;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
+  onDelete?: () => void;
+  registerFlushPendingSave?: (clipId: string, flushFn: () => Promise<void>) => () => void;
 }
 
 export function RankingClipCard({
   rankNumber,
   defaultExpanded = true,
+  clip = null,
+  isTemporarySession = false,
+  assignedAsset = null,
+  projectAssets = [],
+  canMoveUp = false,
+  canMoveDown = false,
+  canDelete = false,
+  onMoveUp,
+  onMoveDown,
+  onDelete,
+  registerFlushPendingSave,
 }: RankingClipCardProps) {
-  const [expanded, setExpanded] = useState(defaultExpanded);
-  const [activeTab, setActiveTab] = useState<ClipConfigTabId>("size-position");
-  const [selectedMedia, setSelectedMedia] = useState<ClipSelectedMedia | null>(null);
+  const isGlobalMutating = useProjectStore((s) => s.isMutating);
+  const isSlotBusy = useProjectStore((s) =>
+    !isTemporarySession && clip ? Boolean(s.mutatingSlotIds[clip.id]) : false,
+  );
+  const updateRankingSlot = useProjectStore((s) => s.updateRankingSlot);
+  const updateDraftSlot = useDraftRankingStore((s) => s.updateSlot);
 
-  const probedDurationUs = selectedMedia?.duration_us ?? null;
-  const endAtDisplay = probedDurationUs !== null ? formatDurationSecondsUs(probedDurationUs) : "0.0s";
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [tempSelectedMedia, setTempSelectedMedia] = useState<ClipSelectedMedia | null>(null);
+  const [draft, setDraft] = useState<SlotDraftState>(() => draftFromClip(clip));
+  const [trimValidationError, setTrimValidationError] = useState<string | null>(null);
+
+  const isDirtyRef = useRef(false);
+  const lastSlotMediaKeyRef = useRef<string>(
+    clip ? `${clip.id}:${clip.media_asset_id ?? ""}` : "no-clip",
+  );
+  const draftRef = useRef<SlotDraftState>(draft);
+  draftRef.current = draft;
+
+  // Hydrate slot draft whenever switching clips/media or receiving a persisted SQLite update
+  // while no newer local edit is in progress.
+  const clipSyncKey = clip
+    ? `${clip.id}:${clip.updated_at}:${clip.media_asset_id ?? ""}:${clip.start_us}:${clip.end_us}:${clip.volume}:${clip.title_text}:${clip.properties_json}`
+    : "no-clip";
+  const slotMediaKey = clip ? `${clip.id}:${clip.media_asset_id ?? ""}` : "no-clip";
+  useEffect(() => {
+    const mediaOrSlotChanged = lastSlotMediaKeyRef.current !== slotMediaKey;
+    lastSlotMediaKeyRef.current = slotMediaKey;
+    if (!mediaOrSlotChanged && isDirtyRef.current) {
+      return;
+    }
+    setDraft(draftFromClip(clip));
+    setTrimValidationError(null);
+    isDirtyRef.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clipSyncKey]);
+
+  const isPersisted = clip !== null;
+
+  const commitSlotState = useCallback(
+    async (override?: Partial<SlotDraftState>) => {
+      if (!clip) {
+        return;
+      }
+      const next = { ...draftRef.current, ...override };
+      const parsedStartUs = parseSecondsToUs(next.startSecText);
+      const parsedEndUs = parseSecondsToUs(next.endSecText);
+
+      if (parsedStartUs === null || parsedEndUs === null) {
+        setTrimValidationError("Start and End times must be valid non-negative seconds.");
+        return;
+      }
+      if (parsedEndUs < parsedStartUs) {
+        setTrimValidationError("End time must be greater than or equal to Start time.");
+        return;
+      }
+      if (
+        assignedAsset &&
+        assignedAsset.kind !== "image" &&
+        assignedAsset.duration_us !== null &&
+        parsedEndUs > assignedAsset.duration_us
+      ) {
+        setTrimValidationError(
+          `End time cannot exceed source media duration (${formatDurationSecondsUs(assignedAsset.duration_us)}).`,
+        );
+        return;
+      }
+
+      setTrimValidationError(null);
+      const normalizedBadgeColor = HEX_COLOR_RE.test(next.properties.number_appearance.color.trim())
+        ? next.properties.number_appearance.color.trim().toUpperCase()
+        : DEFAULT_RANKING_CLIP_PROPERTIES.number_appearance.color;
+      const normalizedTitleColor = HEX_COLOR_RE.test(next.properties.title_style.color.trim())
+        ? next.properties.title_style.color.trim().toUpperCase()
+        : DEFAULT_RANKING_CLIP_PROPERTIES.title_style.color;
+
+      const sanitizedProps: RankingClipProperties = {
+        ...next.properties,
+        number_appearance: {
+          ...next.properties.number_appearance,
+          label_override:
+            next.properties.number_appearance.label_override &&
+            next.properties.number_appearance.label_override.trim().length > 0
+              ? next.properties.number_appearance.label_override.trim()
+              : null,
+          color: normalizedBadgeColor,
+        },
+        title_style: {
+          ...next.properties.title_style,
+          color: normalizedTitleColor,
+        },
+      };
+
+      isDirtyRef.current = false;
+      const updatePayload = {
+        clip_id: clip.id,
+        start_us: parsedStartUs,
+        end_us: parsedEndUs,
+        volume: Math.max(0, Math.min(2, Number((next.volumePercent / 100).toFixed(2)))),
+        title_text: next.titleText,
+        properties: sanitizedProps,
+      };
+
+      if (isTemporarySession) {
+        updateDraftSlot(updatePayload);
+        return;
+      }
+
+      await updateRankingSlot(updatePayload, { silentNotice: true });
+    },
+    [assignedAsset, clip, isTemporarySession, updateDraftSlot, updateRankingSlot],
+  );
+
+  // Register flush hook so clicking "Save as Draft" commits any unblurred slot edits first
+  useEffect(() => {
+    if (!clip || !registerFlushPendingSave) {
+      return;
+    }
+    return registerFlushPendingSave(clip.id, async () => {
+      if (isDirtyRef.current) {
+        await commitSlotState();
+      }
+    });
+  }, [clip, commitSlotState, registerFlushPendingSave]);
+
+  const parsedStartUs = parseSecondsToUs(draft.startSecText) ?? clip?.start_us ?? 0;
+  const parsedEndUs = parseSecondsToUs(draft.endSecText) ?? clip?.end_us ?? 0;
+
+  const activeDurationUs = isPersisted
+    ? assignedAsset
+      ? Math.max(0, parsedEndUs - parsedStartUs) || (assignedAsset.duration_us ?? parsedEndUs)
+      : 0
+    : (tempSelectedMedia?.duration_us ?? 0);
+
+  const sourceTotalUs = isPersisted
+    ? assignedAsset
+      ? assignedAsset.kind === "image"
+        ? Math.max(parsedEndUs, 3_000_000)
+        : (assignedAsset.duration_us ?? Math.max(parsedEndUs, 1_000_000))
+      : 7_000_000
+    : (tempSelectedMedia?.duration_us ?? 7_000_000);
+
+  const timelineTicks = useMemo(() => buildTimelineTicks(sourceTotalUs), [sourceTotalUs]);
+  const startPercent =
+    isPersisted && assignedAsset && sourceTotalUs > 0
+      ? Math.max(0, Math.min(100, (parsedStartUs / sourceTotalUs) * 100))
+      : 0;
+  const endPercent =
+    isPersisted && assignedAsset && sourceTotalUs > 0
+      ? Math.max(startPercent, Math.min(100, (parsedEndUs / sourceTotalUs) * 100))
+      : 100;
+
+  const endAtDisplay = isPersisted
+    ? formatDurationSecondsUs(parsedEndUs)
+    : tempSelectedMedia?.duration_us !== null && tempSelectedMedia?.duration_us !== undefined
+      ? formatDurationSecondsUs(tempSelectedMedia.duration_us)
+      : "0.0s";
+
   const monitorTimecode =
-    probedDurationUs !== null ? `0:00 / ${formatTimecodeUs(probedDurationUs)}` : "0:00 / 0:00";
+    (isPersisted && assignedAsset) || (!isPersisted && tempSelectedMedia?.duration_us)
+      ? `0:00 / ${formatTimecodeUs(activeDurationUs)}`
+      : "0:00 / 0:00";
+
+  const headerControlsDisabled = !isPersisted || isGlobalMutating || isSlotBusy;
 
   return (
     <article
@@ -65,38 +324,66 @@ export function RankingClipCard({
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
           aria-expanded={expanded}
-          className="flex items-center gap-2 rounded-[6px] py-0.5 pr-2 text-left text-[12.5px] font-semibold text-[var(--text-primary)] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]"
+          className="flex min-w-0 cursor-pointer items-center gap-2 rounded-[6px] py-0.5 pr-2 text-left text-[12.5px] font-semibold text-[var(--text-primary)] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]"
         >
           {expanded ? (
-            <ChevronUp className="h-4 w-4 text-[var(--text-secondary)]" strokeWidth={1.7} aria-hidden="true" />
+            <ChevronUp
+              className="h-4 w-4 shrink-0 text-[var(--text-secondary)]"
+              strokeWidth={1.7}
+              aria-hidden="true"
+            />
           ) : (
-            <ChevronDown className="h-4 w-4 text-[var(--text-secondary)]" strokeWidth={1.7} aria-hidden="true" />
+            <ChevronDown
+              className="h-4 w-4 shrink-0 text-[var(--text-secondary)]"
+              strokeWidth={1.7}
+              aria-hidden="true"
+            />
           )}
-          <span>Video Rank {rankNumber}</span>
+          <span className="shrink-0">Video Rank {rankNumber}</span>
+          {!expanded && assignedAsset ? (
+            <span className="truncate text-[11px] font-normal text-[var(--text-secondary)]">
+              · {assignedAsset.display_name}
+            </span>
+          ) : null}
+          {!expanded && assignedAsset?.is_missing ? (
+            <Badge tone="ranking">Missing File</Badge>
+          ) : null}
         </button>
 
-        <div className="flex items-center gap-1 text-[var(--text-muted)]">
+        <div className="flex shrink-0 items-center gap-1 text-[var(--text-muted)]">
           <button
             type="button"
-            disabled
-            aria-label={`Delete Video Rank ${rankNumber} (unavailable)`}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] opacity-60 cursor-not-allowed"
+            disabled={headerControlsDisabled || !canDelete}
+            onClick={onDelete}
+            title={
+              !isPersisted
+                ? "Open a project to manage ranking slots"
+                : !canDelete
+                  ? "At least 1 ranking slot is required"
+                  : `Delete Video Rank ${rankNumber}`
+            }
+            aria-label={`Delete Video Rank ${rankNumber}`}
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Trash2 className="h-3.5 w-3.5" strokeWidth={1.65} aria-hidden="true" />
           </button>
           <button
             type="button"
-            disabled
-            aria-label={`Move Video Rank ${rankNumber} up (unavailable)`}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] opacity-60 cursor-not-allowed"
+            disabled={headerControlsDisabled || !canMoveUp}
+            onClick={onMoveUp}
+            title={`Move Video Rank ${rankNumber} up`}
+            aria-label={`Move Video Rank ${rankNumber} up`}
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-45"
           >
             <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.65} aria-hidden="true" />
           </button>
           <button
             type="button"
-            disabled
-            aria-label={`Move Video Rank ${rankNumber} down (unavailable)`}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] opacity-60 cursor-not-allowed"
+            disabled={headerControlsDisabled || !canMoveDown}
+            onClick={onMoveDown}
+            title={`Move Video Rank ${rankNumber} down`}
+            aria-label={`Move Video Rank ${rankNumber} down`}
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-45"
           >
             <ArrowDown className="h-3.5 w-3.5" strokeWidth={1.65} aria-hidden="true" />
           </button>
@@ -105,27 +392,79 @@ export function RankingClipCard({
 
       {expanded ? (
         <div className="space-y-4 border-t border-[var(--border-subtle)] px-4 pt-4 pb-4">
-          {/* Dual Media Import Section: URL Import + Local File Import */}
+          {/* Dual Media Import Section: URL Import + Choose from Project Media + Browse Files */}
           <ClipImportSection
             rankNumber={rankNumber}
-            selectedMedia={selectedMedia}
-            onMediaSelected={setSelectedMedia}
+            clipId={clip?.id ?? null}
+            isTemporarySession={isTemporarySession}
+            assignedAsset={assignedAsset}
+            projectAssets={projectAssets}
+            selectedMedia={tempSelectedMedia}
+            onMediaSelected={setTempSelectedMedia}
           />
 
           {/* Centered Compact Clip Monitor matching Screenshot 5 */}
-          <div className="mx-auto flex aspect-[16/10] w-full max-w-[300px] flex-col justify-between overflow-hidden rounded-[8px] border border-[var(--border-subtle)] bg-[#06080f] shadow-inner">
+          <div
+            aria-label={`Video Rank ${rankNumber} clip monitor`}
+            className={[
+              "mx-auto flex aspect-[16/10] w-full max-w-[300px] flex-col justify-between overflow-hidden rounded-[8px] border bg-[#06080f] shadow-inner",
+              assignedAsset?.is_missing
+                ? "border-[var(--track-ranking-border)]"
+                : "border-[var(--border-subtle)]",
+            ].join(" ")}
+          >
             <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-4 text-center">
-              <Clapperboard
-                className="h-5 w-5 text-[var(--text-muted)]"
-                strokeWidth={1.6}
-                aria-hidden="true"
-              />
-              <span className="max-w-full truncate text-[11px] font-medium text-[var(--text-secondary)]">
-                {selectedMedia ? selectedMedia.display_name : "No clip loaded"}
-              </span>
-              <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
-                {selectedMedia ? selectedMedia.summary : "Clip info · — × —"}
-              </span>
+              {isPersisted && assignedAsset ? (
+                <>
+                  {assignedAsset.is_missing ? (
+                    <AlertTriangle
+                      className="h-5 w-5 text-[var(--track-ranking)]"
+                      strokeWidth={1.7}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <MonitorKindIcon kind={assignedAsset.kind} />
+                  )}
+                  <span className="max-w-full truncate text-[11.5px] font-medium text-[var(--text-primary)]">
+                    {assignedAsset.display_name}
+                  </span>
+                  {assignedAsset.is_missing ? (
+                    <Badge tone="ranking">Missing File</Badge>
+                  ) : (
+                    <span className="font-mono-code max-w-full truncate text-[10px] text-[var(--text-secondary)]">
+                      {formatMediaAssetSummary(assignedAsset)}
+                    </span>
+                  )}
+                </>
+              ) : !isPersisted && tempSelectedMedia ? (
+                <>
+                  <Clapperboard
+                    className="h-5 w-5 text-[var(--accent-primary-bright)]"
+                    strokeWidth={1.6}
+                    aria-hidden="true"
+                  />
+                  <span className="max-w-full truncate text-[11px] font-medium text-[var(--text-secondary)]">
+                    {tempSelectedMedia.display_name}
+                  </span>
+                  <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
+                    {tempSelectedMedia.summary}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Clapperboard
+                    className="h-5 w-5 text-[var(--text-muted)]"
+                    strokeWidth={1.6}
+                    aria-hidden="true"
+                  />
+                  <span className="max-w-full truncate text-[11px] font-medium text-[var(--text-secondary)]">
+                    No clip loaded
+                  </span>
+                  <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
+                    Clip info · — × —
+                  </span>
+                </>
+              )}
             </div>
             <div className="flex items-center justify-between gap-2 bg-black/55 px-2.5 py-1.5 text-[var(--text-muted)]">
               <div className="flex items-center gap-2">
@@ -148,10 +487,40 @@ export function RankingClipCard({
                   aria-hidden="true"
                   className="h-2 w-2 rounded-full bg-[var(--status-success)]"
                 />
-                <span className="text-[var(--text-secondary)]">Start at</span>
-                <span className="font-mono-code font-semibold text-[var(--text-primary)]">
-                  0.0s
-                </span>
+                <label
+                  htmlFor={`rank-${rankNumber}-start`}
+                  className="text-[var(--text-secondary)]"
+                >
+                  Start at
+                </label>
+                {isPersisted ? (
+                  <div className="inline-flex items-center gap-0.5">
+                    <input
+                      id={`rank-${rankNumber}-start`}
+                      type="number"
+                      min={0}
+                      step={0.1}
+                      aria-label={`Video Rank ${rankNumber} Start at seconds`}
+                      value={draft.startSecText}
+                      onChange={(event) => {
+                        isDirtyRef.current = true;
+                        setDraft((prev) => ({ ...prev, startSecText: event.target.value }));
+                      }}
+                      onBlur={() => void commitSlotState()}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          void commitSlotState();
+                        }
+                      }}
+                      className="font-mono-code w-12 rounded bg-transparent text-right font-semibold text-[var(--text-primary)] focus:bg-[var(--bg-panel)] focus:outline-1 focus:outline-[var(--border-focus)]"
+                    />
+                    <span className="font-mono-code text-[var(--text-muted)]">s</span>
+                  </div>
+                ) : (
+                  <span className="font-mono-code font-semibold text-[var(--text-primary)]">
+                    0.0s
+                  </span>
+                )}
               </div>
 
               <div className="inline-flex items-center gap-2 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-[11px]">
@@ -159,14 +528,44 @@ export function RankingClipCard({
                   aria-hidden="true"
                   className="h-2 w-2 rounded-full bg-[var(--status-danger)]"
                 />
-                <span className="text-[var(--text-secondary)]">End at</span>
-                <span className="font-mono-code font-semibold text-[var(--text-primary)]">
-                  {endAtDisplay}
-                </span>
+                <label
+                  htmlFor={`rank-${rankNumber}-end`}
+                  className="text-[var(--text-secondary)]"
+                >
+                  End at
+                </label>
+                {isPersisted ? (
+                  <div className="inline-flex items-center gap-0.5">
+                    <input
+                      id={`rank-${rankNumber}-end`}
+                      type="number"
+                      min={0}
+                      step={0.1}
+                      aria-label={`Video Rank ${rankNumber} End at seconds`}
+                      value={draft.endSecText}
+                      onChange={(event) => {
+                        isDirtyRef.current = true;
+                        setDraft((prev) => ({ ...prev, endSecText: event.target.value }));
+                      }}
+                      onBlur={() => void commitSlotState()}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          void commitSlotState();
+                        }
+                      }}
+                      className="font-mono-code w-12 rounded bg-transparent text-right font-semibold text-[var(--text-primary)] focus:bg-[var(--bg-panel)] focus:outline-1 focus:outline-[var(--border-focus)]"
+                    />
+                    <span className="font-mono-code text-[var(--text-muted)]">s</span>
+                  </div>
+                ) : (
+                  <span className="font-mono-code font-semibold text-[var(--text-primary)]">
+                    {endAtDisplay}
+                  </span>
+                )}
               </div>
             </div>
 
-            <div className="flex min-w-[200px] items-center gap-2.5 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 text-[11px]">
+            <div className="flex min-w-[215px] items-center gap-2.5 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 text-[11px]">
               <Volume2
                 className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
                 strokeWidth={1.65}
@@ -174,20 +573,50 @@ export function RankingClipCard({
               />
               <span className="shrink-0 text-[var(--text-secondary)]">Volume</span>
               <div className="w-24">
-                <SliderBar percent={100} ariaLabel={`Clip ${rankNumber} volume (placeholder)`} />
+                {isPersisted ? (
+                  <SliderBar
+                    ariaLabel={`Video Rank ${rankNumber} volume`}
+                    min={0}
+                    max={200}
+                    step={5}
+                    value={draft.volumePercent}
+                    onChange={(val) => {
+                      isDirtyRef.current = true;
+                      setDraft((prev) => ({ ...prev, volumePercent: Math.round(val) }));
+                    }}
+                    onCommit={(val) => {
+                      const rounded = Math.round(val);
+                      setDraft((prev) => ({ ...prev, volumePercent: rounded }));
+                      void commitSlotState({ volumePercent: rounded });
+                    }}
+                  />
+                ) : (
+                  <SliderBar percent={100} ariaLabel={`Clip ${rankNumber} volume (placeholder)`} />
+                )}
               </div>
+              <span className="font-mono-code w-9 text-right text-[10.5px] text-[var(--text-secondary)]">
+                {isPersisted ? `${draft.volumePercent}%` : "100%"}
+              </span>
             </div>
           </div>
 
+          {trimValidationError ? (
+            <p
+              role="alert"
+              className="rounded-[7px] border border-[var(--status-danger)]/40 bg-[var(--status-danger)]/10 px-3 py-1.5 text-[11px] text-[var(--text-primary)]"
+            >
+              {trimValidationError}
+            </p>
+          ) : null}
+
           {/* Trimming Timeline Strip matching Screenshot 5 */}
           <div
-            aria-label={`Video Rank ${rankNumber} trimming timeline placeholder`}
+            aria-label={`Video Rank ${rankNumber} trimming timeline`}
             className="relative h-[74px] overflow-hidden rounded-[8px] border border-[var(--border-subtle)] bg-[#05070d]"
           >
-            {/* Tick Ruler */}
             <div className="flex h-6 items-start justify-between border-b border-white/5 px-3 pt-1">
-              {TIMELINE_TICKS.map((tick) => (
-                <div key={tick} className="flex flex-col items-center">
+              {timelineTicks.map((tick, idx) => (
+                <div key={`${tick}-${idx}`} className="flex flex-col items-center">
                   <span className="h-1.5 w-px bg-white/15" aria-hidden="true" />
                   <span className="font-mono-code mt-0.5 text-[9.5px] text-[var(--text-muted)]">
                     {tick}
@@ -196,18 +625,35 @@ export function RankingClipCard({
               ))}
             </div>
 
-            {/* Yellow Start Trim Marker (left) */}
-            <div className="pointer-events-none absolute top-0 bottom-0 left-3 flex flex-col items-center">
-              <span className="font-mono-code rounded-[3px] bg-[var(--trim-start-color)] px-1 py-0.5 text-[8.5px] leading-none font-bold text-[#090a0d]">
-                IN
-              </span>
-              <span className="w-[2px] flex-1 bg-[var(--trim-start-color)]" />
-            </div>
+            <div className="relative mx-3 h-[48px]">
+              {isPersisted && assignedAsset ? (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1 bottom-1 rounded-[4px] bg-[var(--accent-primary)]/18"
+                  style={{
+                    left: `${startPercent}%`,
+                    width: `${Math.max(1, endPercent - startPercent)}%`,
+                  }}
+                />
+              ) : null}
 
-            {/* Red End Trim Marker (right) */}
-            <div className="pointer-events-none absolute top-0 right-3 bottom-0 flex flex-col items-center">
-              <span className="h-0 w-0 border-x-[4px] border-t-[6px] border-x-transparent border-t-[var(--trim-end-color)]" />
-              <span className="w-[2px] flex-1 bg-[var(--trim-end-color)]" />
+              <div
+                className="pointer-events-none absolute top-0 bottom-0 flex -translate-x-1/2 flex-col items-center"
+                style={{ left: `${startPercent}%` }}
+              >
+                <span className="font-mono-code rounded-[3px] bg-[var(--trim-start-color)] px-1 py-0.5 text-[8.5px] leading-none font-bold text-[#090a0d]">
+                  IN
+                </span>
+                <span className="w-[2px] flex-1 bg-[var(--trim-start-color)]" />
+              </div>
+
+              <div
+                className="pointer-events-none absolute top-0 bottom-0 flex -translate-x-1/2 flex-col items-center"
+                style={{ left: `${endPercent}%` }}
+              >
+                <span className="h-0 w-0 border-x-[4px] border-t-[6px] border-x-transparent border-t-[var(--trim-end-color)]" />
+                <span className="w-[2px] flex-1 bg-[var(--trim-end-color)]" />
+              </div>
             </div>
           </div>
 
@@ -220,190 +666,21 @@ export function RankingClipCard({
           </div>
 
           {/* 6 Horizontal Clip Configuration Tabs matching Screenshot 5 */}
-          <div>
-            <div
-              role="tablist"
-              aria-label={`Video Rank ${rankNumber} settings tabs`}
-              className="flex items-center gap-4 overflow-x-auto border-b border-[var(--border-subtle)]"
-            >
-              {CLIP_CONFIG_TABS.map((tab) => {
-                const isSelected = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    onClick={() => setActiveTab(tab.id)}
-                    className={[
-                      "relative shrink-0 pb-2.5 text-[11.5px] font-medium whitespace-nowrap transition-colors duration-150",
-                      "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]",
-                      isSelected
-                        ? "text-[var(--text-primary)]"
-                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                    ].join(" ")}
-                  >
-                    {tab.label}
-                    {isSelected ? (
-                      <span
-                        aria-hidden="true"
-                        className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-[var(--accent-primary-bright)]"
-                      />
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Active Tab Panel Content */}
-            <div role="tabpanel" className="pt-3.5">
-              {activeTab === "size-position" ? (
-                <div>
-                  <span className="block text-[11.5px] font-medium text-[var(--text-secondary)]">
-                    Video Position
-                  </span>
-                  <div className="mt-2.5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                    {POSITION_SLIDERS.map((edge) => (
-                      <div
-                        key={edge}
-                        className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2.5"
-                      >
-                        <div className="mb-2 flex items-center justify-between text-[11px]">
-                          <span className="font-medium text-[var(--text-primary)]">{edge}</span>
-                          <span className="font-mono-code text-[var(--text-secondary)]">0</span>
-                        </div>
-                        <SliderBar
-                          percent={6}
-                          ariaLabel={`${edge} video position offset (placeholder)`}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-
-              {activeTab === "video-title" ? (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2.5">
-                    <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                      Clip Title Overlay
-                    </span>
-                    <span className="mt-1 block text-[12px] text-[var(--text-muted)]">
-                      Enter clip caption (editing upcoming)
-                    </span>
-                  </div>
-                  <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2.5">
-                    <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                      Text Styling
-                    </span>
-                    <span className="mt-1 block text-[12px] text-[var(--text-muted)]">
-                      Shared SVG font, color & shadow controls
-                    </span>
-                  </div>
-                </div>
-              ) : null}
-
-              {activeTab === "number-appearance" ? (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                  <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2.5">
-                    <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                      Rank Label
-                    </span>
-                    <span className="font-mono-code mt-1 block text-[13px] font-bold text-[var(--track-ranking)]">
-                      {rankNumber}.
-                    </span>
-                  </div>
-                  <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2.5">
-                    <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                      Badge Color & Stroke
-                    </span>
-                    <span className="mt-1 block text-[11.5px] text-[var(--text-muted)]">
-                      Preset palette (planned)
-                    </span>
-                  </div>
-                  <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2.5">
-                    <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                      Badge Size
-                    </span>
-                    <div className="mt-1.5">
-                      <SliderBar percent={50} ariaLabel="Rank badge size (placeholder)" />
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-
-              {activeTab === "voiceover" ? (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <div className="rounded-[8px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-input)] px-3 py-2.5">
-                    <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                      Local Voiceover Track
-                    </span>
-                    <span className="mt-1 block text-[11.5px] text-[var(--text-muted)]">
-                      Attach local WAV/MP3 narration (planned)
-                    </span>
-                  </div>
-                  <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2.5">
-                    <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                      <span className="font-medium text-[var(--text-secondary)]">
-                        Voiceover Volume
-                      </span>
-                      <span className="font-mono-code text-[var(--text-muted)]">100%</span>
-                    </div>
-                    <SliderBar percent={100} ariaLabel="Voiceover volume (placeholder)" />
-                  </div>
-                </div>
-              ) : null}
-
-              {activeTab === "animation-transition" ? (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2.5">
-                    <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                      Entrance Animation
-                    </span>
-                    <span className="mt-1 block text-[12px] text-[var(--text-muted)]">
-                      Pop / Slide / Fade presets (planned)
-                    </span>
-                  </div>
-                  <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2.5">
-                    <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                      Clip Transition
-                    </span>
-                    <span className="mt-1 block text-[12px] text-[var(--text-muted)]">
-                      Crossfade / Slide / Wipe / Dip to Black
-                    </span>
-                  </div>
-                </div>
-              ) : null}
-
-              {activeTab === "sound-effect" ? (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                  <div className="rounded-[8px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-input)] px-3 py-2.5">
-                    <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                      Local SFX File
-                    </span>
-                    <span className="mt-1 block text-[11.5px] text-[var(--text-muted)]">
-                      Select whoosh or impact SFX
-                    </span>
-                  </div>
-                  <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2.5">
-                    <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                      Trigger Offset
-                    </span>
-                    <span className="font-mono-code mt-1 block text-[12px] text-[var(--text-muted)]">
-                      0.0s
-                    </span>
-                  </div>
-                  <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2.5">
-                    <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                      <span className="font-medium text-[var(--text-secondary)]">SFX Gain</span>
-                      <span className="font-mono-code text-[var(--text-muted)]">80%</span>
-                    </div>
-                    <SliderBar percent={80} ariaLabel="Sound effect volume (placeholder)" />
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          </div>
+          <RankingClipConfigTabs
+            rankNumber={rankNumber}
+            isPersisted={isPersisted}
+            titleText={draft.titleText}
+            properties={draft.properties}
+            onTitleChange={(nextTitle) => {
+              isDirtyRef.current = true;
+              setDraft((prev) => ({ ...prev, titleText: nextTitle }));
+            }}
+            onPropertiesChange={(nextProps) => {
+              isDirtyRef.current = true;
+              setDraft((prev) => ({ ...prev, properties: nextProps }));
+            }}
+            onCommit={(override) => void commitSlotState(override)}
+          />
         </div>
       ) : null}
     </article>

@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -8,9 +9,14 @@ use crate::db::{DatabaseManager, ProjectDb};
 use crate::domain::project::{
     MediaAsset, ProjectConfig, ProjectRegistryEntry, RankingClip, RankingConfig,
 };
-use crate::domain::time::RationalFps;
+use crate::domain::ranking::{RankingClipProperties, validate_gain};
+use crate::domain::time::{Microseconds, RationalFps, validate_non_negative_us};
 use crate::error::{AppError, AppResult};
-use crate::media::persistence::verify_and_list_project_media;
+use crate::media::ffprobe::MediaMetadataService;
+use crate::media::local_import::LocalImportPolicy;
+use crate::media::persistence::{
+    import_local_media_paths_to_project, verify_and_list_project_media,
+};
 use crate::services::RankingService;
 
 const DEFAULT_WIDTH: i64 = 1080;
@@ -36,7 +42,7 @@ pub struct CreateProjectInput {
 }
 
 /// Request payload for `save_project_draft` IPC command.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct SaveProjectDraftInput {
     pub name: Option<String>,
     pub ranking_title: Option<String>,
@@ -45,6 +51,39 @@ pub struct SaveProjectDraftInput {
     pub enable_caption: Option<bool>,
     pub custom_playback_order: Option<bool>,
     pub playback_mode: Option<String>,
+}
+
+/// Temporary local media reference captured during a project-less draft session.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DraftMediaSourceInput {
+    pub temp_id: String,
+    pub file_path: String,
+}
+
+/// Temporary ranking slot state captured during a project-less draft session.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DraftRankingClipInput {
+    pub rank_number: i64,
+    pub playback_order: i64,
+    pub temp_media_id: Option<String>,
+    pub start_us: Microseconds,
+    pub end_us: Microseconds,
+    pub volume: f64,
+    pub title_text: String,
+    pub properties: RankingClipProperties,
+}
+
+/// Request payload for `create_project_from_ranking_draft` — atomically creates a new
+/// project and persists the complete temporary Video Ranking draft into its `project.db`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateProjectFromDraftInput {
+    pub project: CreateProjectInput,
+    #[serde(default)]
+    pub ranking: SaveProjectDraftInput,
+    #[serde(default)]
+    pub media_sources: Vec<DraftMediaSourceInput>,
+    #[serde(default)]
+    pub ranking_clips: Vec<DraftRankingClipInput>,
 }
 
 /// Complete project metadata returned across IPC on create, open, get, and save.
@@ -145,6 +184,259 @@ impl ProjectService {
 
         let project_db = self.db.create_project(&project_dir, config).await?;
         self.load_details_from_db(&project_id, &project_db).await
+    }
+
+    /// Creates a brand-new project and atomically persists a complete project-less Video Ranking
+    /// temporary draft (global ranking settings, all local media references deduplicated via
+    /// SHA-256, and every ranking slot's independent assignment and configuration).
+    ///
+    /// Rolls back the newly created project directory and global registry entry on any failure
+    /// so the caller's temporary draft remains intact and retryable.
+    pub async fn create_project_from_ranking_draft(
+        &self,
+        input: CreateProjectFromDraftInput,
+        metadata_service: &MediaMetadataService,
+    ) -> AppResult<ProjectDetails> {
+        let name = validate_project_name(&input.project.name)?;
+        let slug = derive_safe_slug(&name, input.project.folder_slug.as_deref())?;
+        let width = validate_dimension("width", input.project.width.unwrap_or(DEFAULT_WIDTH))?;
+        let height = validate_dimension("height", input.project.height.unwrap_or(DEFAULT_HEIGHT))?;
+        let fps = RationalFps::new(
+            input.project.fps_num.unwrap_or(DEFAULT_FPS_NUM),
+            input.project.fps_den.unwrap_or(DEFAULT_FPS_DEN),
+        )?;
+        let raw_bg = input
+            .ranking
+            .background_color
+            .as_deref()
+            .or(input.project.background_color.as_deref())
+            .unwrap_or(DEFAULT_BG_COLOR);
+        let background_color = validate_hex_color(raw_bg)?;
+
+        // Validate ranking config draft fields before touching disk or SQLite.
+        let ranking_title = input.ranking.ranking_title.unwrap_or_default();
+        if ranking_title.chars().count() > 200 {
+            return Err(AppError::Validation(
+                "Ranking title must be 200 characters or fewer".to_string(),
+            ));
+        }
+        let video_height_percent = input.ranking.video_height_percent.unwrap_or(80);
+        if !(10..=100).contains(&video_height_percent) {
+            return Err(AppError::Validation(format!(
+                "Video height must be between 10% and 100% (got {video_height_percent})"
+            )));
+        }
+        let enable_caption = input.ranking.enable_caption.unwrap_or(false);
+        let custom_playback_order = input.ranking.custom_playback_order.unwrap_or(false);
+        let playback_mode = input
+            .ranking
+            .playback_mode
+            .unwrap_or_else(|| "manual".to_string());
+        if playback_mode != "manual" && playback_mode != "shuffle" {
+            return Err(AppError::Validation(format!(
+                "Playback mode must be 'manual' or 'shuffle' (got '{playback_mode}')"
+            )));
+        }
+
+        // Validate media source descriptors & every draft ranking slot before provisioning.
+        let mut known_temp_ids = HashSet::with_capacity(input.media_sources.len());
+        for src in &input.media_sources {
+            let tid = validate_id("temp_id", &src.temp_id)?;
+            if src.file_path.trim().is_empty() {
+                return Err(AppError::Validation(format!(
+                    "Media source '{tid}' has an empty file path."
+                )));
+            }
+            if !known_temp_ids.insert(tid.clone()) {
+                return Err(AppError::Validation(format!(
+                    "Duplicate temporary media source ID '{tid}'."
+                )));
+            }
+        }
+
+        let mut validated_clips: Vec<(DraftRankingClipInput, String)> =
+            Vec::with_capacity(input.ranking_clips.len());
+        for clip in input.ranking_clips {
+            if clip.rank_number < 1 {
+                return Err(AppError::Validation(format!(
+                    "rank_number must be >= 1 (got {})",
+                    clip.rank_number
+                )));
+            }
+            if clip.playback_order < 0 {
+                return Err(AppError::Validation(format!(
+                    "playback_order must be >= 0 (got {})",
+                    clip.playback_order
+                )));
+            }
+            validate_non_negative_us("start_us", clip.start_us)?;
+            validate_non_negative_us("end_us", clip.end_us)?;
+            if clip.end_us < clip.start_us {
+                return Err(AppError::Validation(format!(
+                    "Slot {} end_us ({}) must be >= start_us ({}).",
+                    clip.rank_number, clip.end_us, clip.start_us
+                )));
+            }
+            validate_gain("volume", clip.volume)?;
+            if clip.title_text.chars().count() > 200
+                || clip.title_text.chars().any(char::is_control)
+            {
+                return Err(AppError::Validation(format!(
+                    "Slot {} title must be 200 characters or fewer without control characters.",
+                    clip.rank_number
+                )));
+            }
+            if let Some(ref tid) = clip.temp_media_id
+                && !known_temp_ids.contains(tid.trim())
+            {
+                return Err(AppError::Validation(format!(
+                    "Slot {} references unknown temporary media ID '{tid}'.",
+                    clip.rank_number
+                )));
+            }
+            let props_json = clip.properties.to_validated_json()?;
+            validated_clips.push((clip, props_json));
+        }
+
+        let project_dir = self.projects_root.join(&slug);
+        if project_dir.exists() {
+            return Err(AppError::Validation(format!(
+                "A project folder named '{slug}' already exists. Choose a different project name or folder slug."
+            )));
+        }
+        let project_dir_str = project_dir.to_string_lossy().into_owned();
+        if self
+            .db
+            .global()
+            .get_project_by_dir(project_dir_str)
+            .await?
+            .is_some()
+        {
+            return Err(AppError::Validation(format!(
+                "A project is already registered at '{slug}'."
+            )));
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let project_id = Uuid::new_v4().to_string();
+        let config = ProjectConfig {
+            id: project_id.clone(),
+            name,
+            width,
+            height,
+            fps,
+            background_color: background_color.clone(),
+            settings_json: r#"{"schemaVersion":1}"#.to_string(),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+
+        let project_db = self.db.create_project(&project_dir, config.clone()).await?;
+
+        let persist_result: AppResult<ProjectDetails> = async {
+            // 1. Import all temporary local media files into project.db (SHA-256 deduplicated).
+            let mut temp_to_persisted: HashMap<String, MediaAsset> =
+                HashMap::with_capacity(input.media_sources.len());
+            for src in &input.media_sources {
+                let outcome = import_local_media_paths_to_project(
+                    &project_db,
+                    vec![PathBuf::from(&src.file_path)],
+                    None,
+                    LocalImportPolicy::default(),
+                    metadata_service,
+                    None,
+                )
+                .await?;
+
+                if let Some(first_imported) = outcome.imported.into_iter().next() {
+                    temp_to_persisted.insert(src.temp_id.trim().to_string(), first_imported.asset);
+                } else if let Some(rejected) = outcome.rejected.into_iter().next() {
+                    return Err(AppError::InvalidMediaFile(format!(
+                        "Failed to import '{}': {}",
+                        rejected.display_name, rejected.message
+                    )));
+                } else {
+                    return Err(AppError::InvalidMediaFile(format!(
+                        "Failed to import media source '{}'.",
+                        src.file_path
+                    )));
+                }
+            }
+
+            // 2. Build finalized RankingConfig & RankingClips mapped to persisted media_asset_id.
+            let mut ranking_cfg = project_db
+                .get_ranking_config(project_id.clone())
+                .await?
+                .ok_or_else(|| {
+                    AppError::NotFound("Newly initialized ranking config is missing".to_string())
+                })?;
+            ranking_cfg.title_text = ranking_title;
+            ranking_cfg.video_height_percent = video_height_percent;
+            ranking_cfg.background_color = background_color;
+            ranking_cfg.enable_caption = enable_caption;
+            ranking_cfg.custom_playback_order = custom_playback_order;
+            ranking_cfg.playback_mode = playback_mode;
+            ranking_cfg.updated_at = now.clone();
+
+            let mut persisted_clips = Vec::with_capacity(validated_clips.len());
+            for (idx, (clip, props_json)) in validated_clips.into_iter().enumerate() {
+                let resolved_asset = match clip.temp_media_id.as_deref() {
+                    Some(tid) => {
+                        let asset = temp_to_persisted.get(tid.trim()).ok_or_else(|| {
+                            AppError::NotFound(format!(
+                                "Resolved media asset for temporary ID '{tid}' was not found."
+                            ))
+                        })?;
+                        if asset.kind != "image"
+                            && let Some(source_dur) = asset.duration_us
+                            && clip.end_us > source_dur
+                        {
+                            return Err(AppError::Validation(format!(
+                                "Slot {} end_us ({}) exceeds source media duration ({source_dur} us).",
+                                clip.rank_number, clip.end_us
+                            )));
+                        }
+                        Some(asset.id.clone())
+                    }
+                    None => None,
+                };
+
+                let rank_num = i64::try_from(idx + 1)
+                    .map_err(|_| AppError::Validation("Rank index overflow".to_string()))?;
+                persisted_clips.push(RankingClip {
+                    id: Uuid::new_v4().to_string(),
+                    ranking_config_id: ranking_cfg.id.clone(),
+                    rank_number: rank_num,
+                    playback_order: clip.playback_order,
+                    media_asset_id: resolved_asset,
+                    start_us: clip.start_us,
+                    end_us: clip.end_us,
+                    volume: clip.volume,
+                    title_text: clip.title_text,
+                    properties_json: props_json,
+                    created_at: now.clone(),
+                    updated_at: now.clone(),
+                });
+            }
+
+            // 3. Atomically commit config, ranking settings, and all ranking clips.
+            project_db
+                .save_complete_ranking_draft(config, ranking_cfg, persisted_clips)
+                .await?;
+
+            self.load_details_from_db(&project_id, &project_db).await
+        }
+        .await;
+
+        match persist_result {
+            Ok(details) => Ok(details),
+            Err(err) => {
+                self.db
+                    .rollback_created_project(&project_id, &project_dir)
+                    .await;
+                Err(err)
+            }
+        }
     }
 
     /// Lists registered projects ordered by `last_opened_at DESC`.

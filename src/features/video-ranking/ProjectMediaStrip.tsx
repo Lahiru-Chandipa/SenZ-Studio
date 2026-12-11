@@ -1,20 +1,34 @@
-import { useState } from "react";
-import { AlertTriangle, Film, FolderPlus, Image, Link2, Loader2, Music } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  Film,
+  FolderPlus,
+  Image,
+  Link2,
+  Loader2,
+  Music,
+} from "lucide-react";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { formatMediaAssetSummary, type MediaAsset } from "../../lib/schemas/media";
+import type { RankingClip } from "../../lib/schemas/ranking";
+import { useDraftRankingStore } from "../../stores/draftRankingStore";
 import { useProjectStore } from "../../stores/projectStore";
 
 interface ProjectMediaStripProps {
-  projectName: string;
+  projectName: string | null;
+  isTemporarySession?: boolean;
   assets: readonly MediaAsset[];
+  rankingClips?: readonly RankingClip[];
 }
 
 function AssetKindIcon({ kind }: { kind: MediaAsset["kind"] }) {
   if (kind === "video") {
     return (
       <Film
-        className="h-3.5 w-3.5 text-[var(--accent-primary-bright)]"
+        className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary-bright)]"
         strokeWidth={1.7}
         aria-hidden="true"
       />
@@ -23,7 +37,7 @@ function AssetKindIcon({ kind }: { kind: MediaAsset["kind"] }) {
   if (kind === "image") {
     return (
       <Image
-        className="h-3.5 w-3.5 text-[var(--track-ranking)]"
+        className="h-3.5 w-3.5 shrink-0 text-[var(--track-ranking)]"
         strokeWidth={1.7}
         aria-hidden="true"
       />
@@ -31,26 +45,55 @@ function AssetKindIcon({ kind }: { kind: MediaAsset["kind"] }) {
   }
   return (
     <Music
-      className="h-3.5 w-3.5 text-[var(--track-audio)]"
+      className="h-3.5 w-3.5 shrink-0 text-[var(--track-audio)]"
       strokeWidth={1.7}
       aria-hidden="true"
     />
   );
 }
 
-export function ProjectMediaStrip({ projectName, assets }: ProjectMediaStripProps) {
+export function ProjectMediaStrip({
+  projectName,
+  isTemporarySession = false,
+  assets,
+  rankingClips = [],
+}: ProjectMediaStripProps) {
   const isImportingMedia = useProjectStore((s) => s.isImportingMedia);
   const importLocalMedia = useProjectStore((s) => s.importLocalMedia);
   const relinkProjectMedia = useProjectStore((s) => s.relinkProjectMedia);
+  const registerValidatedMedia = useDraftRankingStore((s) => s.registerValidatedMedia);
   const [relinkingId, setRelinkingId] = useState<string | null>(null);
 
   const missingCount = assets.filter((a) => a.is_missing).length;
+  // Compact & collapsed by default when healthy; auto-expanded if missing media needs attention
+  const [expanded, setExpanded] = useState<boolean>(() => missingCount > 0);
+
+  useEffect(() => {
+    if (missingCount > 0) {
+      setExpanded(true);
+    }
+  }, [missingCount]);
+
+  const usageCountByAssetId = new Map<string, number>();
+  for (const clip of rankingClips) {
+    if (clip.media_asset_id) {
+      usageCountByAssetId.set(
+        clip.media_asset_id,
+        (usageCountByAssetId.get(clip.media_asset_id) ?? 0) + 1,
+      );
+    }
+  }
 
   const handleImportMedia = async () => {
-    await importLocalMedia({
+    const outcome = await importLocalMedia({
       multiple: true,
       allowed_kinds: ["video", "image", "audio"],
     });
+    if (outcome.mode === "temporary") {
+      for (const validated of outcome.accepted) {
+        registerValidatedMedia(validated);
+      }
+    }
   };
 
   const handleRelink = async (asset: MediaAsset) => {
@@ -65,13 +108,33 @@ export function ProjectMediaStrip({ projectName, assets }: ProjectMediaStripProp
   return (
     <section
       aria-label="Project Media Assets"
-      className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4"
+      className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3.5 py-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-[12.5px] leading-4 font-semibold text-[var(--text-primary)]">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-label="Toggle Project Media"
+          onClick={() => setExpanded((prev) => !prev)}
+          className="flex min-w-0 cursor-pointer items-center gap-2 rounded-[6px] py-0.5 pr-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]"
+        >
+          {expanded ? (
+            <ChevronDown
+              className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+              strokeWidth={1.8}
+              aria-hidden="true"
+            />
+          ) : (
+            <ChevronRight
+              className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+              strokeWidth={1.8}
+              aria-hidden="true"
+            />
+          )}
+          <h2 className="text-[12px] leading-4 font-semibold text-[var(--text-primary)]">
             Project Media
           </h2>
+          {isTemporarySession ? <Badge tone="ranking">Temporary Draft</Badge> : null}
           <Badge tone="neutral">
             <span className="tabular-nums">{assets.length}</span>{" "}
             {assets.length === 1 ? "Asset" : "Assets"}
@@ -81,7 +144,12 @@ export function ProjectMediaStrip({ projectName, assets }: ProjectMediaStripProp
               <span className="tabular-nums">{missingCount}</span> Missing
             </Badge>
           ) : null}
-        </div>
+          {!expanded && assets.length > 0 ? (
+            <span className="hidden truncate text-[11px] text-[var(--text-muted)] sm:inline">
+              · Ready to assign in any ranking slot
+            </span>
+          ) : null}
+        </button>
 
         <Button
           variant="secondary"
@@ -100,74 +168,96 @@ export function ProjectMediaStrip({ projectName, assets }: ProjectMediaStripProp
         </Button>
       </div>
 
-      {assets.length === 0 ? (
-        <p className="mt-2.5 rounded-[8px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2.5 text-[11.5px] text-[var(--text-secondary)]">
-          No media saved to <strong className="text-[var(--text-primary)]">{projectName}</strong>{" "}
-          yet. Click <strong>Import Media</strong> or <strong>Browse Files</strong> below to save
-          local videos, images, or audio to this project.
-        </p>
-      ) : (
-        <ul className="mt-3 space-y-2">
-          {assets.map((asset) => {
-            const isRelinking = relinkingId === asset.id;
-            return (
-              <li
-                key={asset.id}
-                className={[
-                  "flex flex-wrap items-center justify-between gap-2.5 rounded-[8px] border px-3 py-2",
-                  asset.is_missing
-                    ? "border-[var(--track-ranking-border)] bg-[var(--track-ranking-subtle)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-input)]",
-                ].join(" ")}
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  {asset.is_missing ? (
-                    <AlertTriangle
-                      className="h-4 w-4 shrink-0 text-[var(--track-ranking)]"
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <AssetKindIcon kind={asset.kind} />
-                  )}
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
-                        {asset.display_name}
-                      </span>
-                      {asset.is_missing ? <Badge tone="ranking">Missing File</Badge> : null}
+      {expanded ? (
+        assets.length === 0 ? (
+          <p className="mt-2.5 rounded-[8px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+            {isTemporarySession ? (
+              <>
+                No media added to this temporary draft yet. Click <strong>Import Media</strong> here
+                or <strong>Browse Files</strong> inside any ranking slot—your media references will
+                be saved when you click <strong>Save as Draft</strong>.
+              </>
+            ) : (
+              <>
+                No media saved to{" "}
+                <strong className="text-[var(--text-primary)]">{projectName}</strong> yet. Click{" "}
+                <strong>Import Media</strong> here or <strong>Browse Files</strong> inside any
+                ranking slot to save local videos, images, or audio to this project.
+              </>
+            )}
+          </p>
+        ) : (
+          <ul className="mt-2.5 max-h-[196px] space-y-1.5 overflow-y-auto pr-0.5">
+            {assets.map((asset) => {
+              const isRelinking = relinkingId === asset.id;
+              const usedInSlots = usageCountByAssetId.get(asset.id) ?? 0;
+              return (
+                <li
+                  key={asset.id}
+                  className={[
+                    "flex flex-wrap items-center justify-between gap-2 rounded-[8px] border px-2.5 py-1.5",
+                    asset.is_missing
+                      ? "border-[var(--track-ranking-border)] bg-[var(--track-ranking-subtle)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-input)]",
+                  ].join(" ")}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    {asset.is_missing ? (
+                      <AlertTriangle
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--track-ranking)]"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <AssetKindIcon kind={asset.kind} />
+                    )}
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">
+                          {asset.display_name}
+                        </span>
+                        {asset.is_missing ? <Badge tone="ranking">Missing File</Badge> : null}
+                        {usedInSlots > 0 ? (
+                          <Badge tone="primary">
+                            Used in <span className="tabular-nums">{usedInSlots}</span>{" "}
+                            {usedInSlots === 1 ? "slot" : "slots"}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <p className="font-mono-code truncate text-[10px] text-[var(--text-secondary)]">
+                        {formatMediaAssetSummary(asset)}
+                        {asset.is_missing
+                          ? " · Source file moved or deleted"
+                          : isTemporarySession
+                            ? " · Temporary draft · Click Save as Draft to persist"
+                            : " · Saved in project.db · SHA-256 verified"}
+                      </p>
                     </div>
-                    <p className="font-mono-code truncate text-[10px] text-[var(--text-secondary)]">
-                      {formatMediaAssetSummary(asset)}
-                      {asset.is_missing
-                        ? " · Source file moved or deleted"
-                        : " · Saved in project.db · SHA-256 verified"}
-                    </p>
                   </div>
-                </div>
 
-                {asset.is_missing ? (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={isRelinking}
-                    onClick={() => void handleRelink(asset)}
-                    leadingIcon={
-                      isRelinking ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.7} />
-                      ) : (
-                        <Link2 className="h-3.5 w-3.5" strokeWidth={1.7} />
-                      )
-                    }
-                  >
-                    {isRelinking ? "Verifying..." : "Relink"}
-                  </Button>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                  {!isTemporarySession && asset.is_missing ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={isRelinking}
+                      onClick={() => void handleRelink(asset)}
+                      leadingIcon={
+                        isRelinking ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.7} />
+                        ) : (
+                          <Link2 className="h-3.5 w-3.5" strokeWidth={1.7} />
+                        )
+                      }
+                    >
+                      {isRelinking ? "Verifying..." : "Relink"}
+                    </Button>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )
+      ) : null}
     </section>
   );
 }

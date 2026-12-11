@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { MediaAssetSchema } from "./media";
-import { RankingClipSchema } from "./ranking";
+import { RankingClipPropertiesSchema, RankingClipSchema } from "./ranking";
 import {
   RationalFpsSchema,
   formatAspectLabel,
@@ -114,6 +114,37 @@ export const SaveProjectDraftInputSchema = z.object({
 });
 
 export type SaveProjectDraftInput = z.infer<typeof SaveProjectDraftInputSchema>;
+
+export const DraftMediaSourceInputSchema = z.object({
+  temp_id: z.string().trim().min(1),
+  file_path: z.string().trim().min(1),
+});
+export type DraftMediaSourceInput = z.infer<typeof DraftMediaSourceInputSchema>;
+
+export const DraftRankingClipInputSchema = z
+  .object({
+    rank_number: z.number().int().positive(),
+    playback_order: z.number().int().nonnegative(),
+    temp_media_id: z.string().trim().min(1).nullable(),
+    start_us: z.number().int().nonnegative(),
+    end_us: z.number().int().nonnegative(),
+    volume: z.number().finite().min(0).max(2),
+    title_text: z.string().max(200),
+    properties: RankingClipPropertiesSchema,
+  })
+  .refine((clip) => clip.end_us >= clip.start_us, {
+    message: "Clip end_us must be >= start_us.",
+    path: ["end_us"],
+  });
+export type DraftRankingClipInput = z.infer<typeof DraftRankingClipInputSchema>;
+
+export const CreateProjectFromDraftInputSchema = z.object({
+  project: CreateProjectInputSchema,
+  ranking: SaveProjectDraftInputSchema,
+  media_sources: z.array(DraftMediaSourceInputSchema),
+  ranking_clips: z.array(DraftRankingClipInputSchema),
+});
+export type CreateProjectFromDraftInput = z.infer<typeof CreateProjectFromDraftInputSchema>;
 
 export interface CanvasPreset {
   id: "vertical" | "horizontal" | "square";

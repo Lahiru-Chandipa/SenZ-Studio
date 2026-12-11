@@ -59,37 +59,45 @@ impl ProjectDb {
                     db_path_clone.display()
                 )));
             }
-            fs::create_dir_all(dir_clone.join("assets").join("imported"))?;
-            fs::create_dir_all(dir_clone.join("backups"))?;
+            let dir_existed_before = dir_clone.exists();
+            let init_result = (|| -> AppResult<Connection> {
+                fs::create_dir_all(dir_clone.join("assets").join("imported"))?;
+                fs::create_dir_all(dir_clone.join("backups"))?;
 
-            let mut conn = open_configured_connection(&db_path_clone)?;
-            let version = apply_migrations(
-                &mut conn,
-                PROJECT_MIGRATIONS,
-                Some(&dir_clone.join("backups")),
-            )?;
+                let mut conn = open_configured_connection(&db_path_clone)?;
+                let version = apply_migrations(
+                    &mut conn,
+                    PROJECT_MIGRATIONS,
+                    Some(&dir_clone.join("backups")),
+                )?;
 
-            let default_ranking = RankingConfig {
-                id: Uuid::new_v4().to_string(),
-                project_id: config.id.clone(),
-                title_text: String::new(),
-                title_style_json: r#"{"schemaVersion":1}"#.to_string(),
-                video_height_percent: 80,
-                background_color: "#2B2A2A".to_string(),
-                enable_caption: false,
-                custom_playback_order: false,
-                playback_mode: "manual".to_string(),
-                updated_at: config.updated_at.clone(),
-            };
+                let default_ranking = RankingConfig {
+                    id: Uuid::new_v4().to_string(),
+                    project_id: config.id.clone(),
+                    title_text: String::new(),
+                    title_style_json: r#"{"schemaVersion":1}"#.to_string(),
+                    video_height_percent: 80,
+                    background_color: config.background_color.clone(),
+                    enable_caption: false,
+                    custom_playback_order: false,
+                    playback_mode: "manual".to_string(),
+                    updated_at: config.updated_at.clone(),
+                };
 
-            run_immediate_tx(&mut conn, |tx| {
-                project_repo::upsert_project_config(tx, &config)?;
-                project_repo::upsert_ranking_config(tx, &default_ranking)?;
-                Ok(())
-            })?;
+                run_immediate_tx(&mut conn, |tx| {
+                    project_repo::upsert_project_config(tx, &config)?;
+                    project_repo::upsert_ranking_config(tx, &default_ranking)?;
+                    Ok(())
+                })?;
 
-            write_project_manifest(&dir_clone, &config, version)?;
-            Ok(conn)
+                write_project_manifest(&dir_clone, &config, version)?;
+                Ok(conn)
+            })();
+
+            if init_result.is_err() && !dir_existed_before {
+                let _ = fs::remove_dir_all(&dir_clone);
+            }
+            init_result
         })
         .await??;
 
@@ -212,6 +220,28 @@ impl ProjectDb {
         self.with_write_tx(move |tx| {
             project_repo::upsert_project_config(tx, &config)?;
             project_repo::upsert_ranking_config(tx, &ranking)?;
+            let version = current_schema_version(tx)?;
+            write_project_manifest(&project_dir, &config, version)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Atomically persists `project_config`, `ranking_configs`, and the complete set of
+    /// `ranking_clips` (used when promoting a project-less draft into a brand-new project).
+    pub async fn save_complete_ranking_draft(
+        &self,
+        config: ProjectConfig,
+        ranking: RankingConfig,
+        clips: Vec<RankingClip>,
+    ) -> AppResult<()> {
+        let project_dir = self.project_dir.clone();
+        self.with_write_tx(move |tx| {
+            project_repo::upsert_project_config(tx, &config)?;
+            project_repo::upsert_ranking_config(tx, &ranking)?;
+            for clip in &clips {
+                project_repo::upsert_ranking_clip(tx, clip)?;
+            }
             let version = current_schema_version(tx)?;
             write_project_manifest(&project_dir, &config, version)?;
             Ok(())

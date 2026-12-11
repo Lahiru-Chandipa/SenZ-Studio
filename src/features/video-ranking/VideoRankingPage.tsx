@@ -1,11 +1,14 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { History, Loader2, LogOut, Plus, Save, Sparkles } from "lucide-react";
 import type { AppRouteId } from "../../app/navigation";
 import { Badge } from "../../components/ui/Badge";
 import { FeedbackBanner } from "../../components/ui/FeedbackBanner";
 import { isTauriRuntime } from "../../lib/ipc/client";
-import { formatFpsLabel } from "../../lib/schemas/project";
+import type { MediaAsset } from "../../lib/schemas/media";
+import { formatFpsLabel, type CreateProjectInput } from "../../lib/schemas/project";
+import { useDraftRankingStore } from "../../stores/draftRankingStore";
 import { useProjectStore } from "../../stores/projectStore";
+import { CreateProjectForm } from "../projects/CreateProjectForm";
 import { GeneralSettingsSection } from "./GeneralSettingsSection";
 import { PlaybackOrderSection } from "./PlaybackOrderSection";
 import { ProjectMediaStrip } from "./ProjectMediaStrip";
@@ -26,33 +29,72 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
   const isMutating = useProjectStore((s) => s.isMutating);
   const error = useProjectStore((s) => s.error);
   const notice = useProjectStore((s) => s.notice);
-  const createProject = useProjectStore((s) => s.createProject);
+  const saveTemporaryDraftAsProject = useProjectStore((s) => s.saveTemporaryDraftAsProject);
   const saveDraft = useProjectStore((s) => s.saveDraft);
   const closeProject = useProjectStore((s) => s.closeProject);
   const refreshActiveProject = useProjectStore((s) => s.refreshActiveProject);
+  const addRankingSlot = useProjectStore((s) => s.addRankingSlot);
+  const reorderRankingSlots = useProjectStore((s) => s.reorderRankingSlots);
+  const deleteRankingSlot = useProjectStore((s) => s.deleteRankingSlot);
   const clearError = useProjectStore((s) => s.clearError);
   const clearNotice = useProjectStore((s) => s.clearNotice);
 
+  // Explicit temporary draft session state (strictly separate from persisted activeProject)
+  const draftTitle = useDraftRankingStore((s) => s.title);
+  const draftVideoHeight = useDraftRankingStore((s) => s.videoHeightPercent);
+  const draftBackgroundColor = useDraftRankingStore((s) => s.backgroundColor);
+  const draftEnableCaption = useDraftRankingStore((s) => s.enableCaption);
+  const draftCustomPlaybackOrder = useDraftRankingStore((s) => s.customPlaybackOrder);
+  const draftPlaybackMode = useDraftRankingStore((s) => s.playbackMode);
+  const draftMediaAssets = useDraftRankingStore((s) => s.mediaAssets);
+  const draftClips = useDraftRankingStore((s) => s.clips);
+  const setDraftTitle = useDraftRankingStore((s) => s.setTitle);
+  const setDraftVideoHeight = useDraftRankingStore((s) => s.setVideoHeightPercent);
+  const setDraftBackgroundColor = useDraftRankingStore((s) => s.setBackgroundColor);
+  const setDraftEnableCaption = useDraftRankingStore((s) => s.setEnableCaption);
+  const setDraftCustomPlaybackOrder = useDraftRankingStore((s) => s.setCustomPlaybackOrder);
+  const setDraftPlaybackMode = useDraftRankingStore((s) => s.setPlaybackMode);
+  const addDraftSlot = useDraftRankingStore((s) => s.addSlot);
+  const reorderDraftSlots = useDraftRankingStore((s) => s.reorderSlots);
+  const deleteDraftSlot = useDraftRankingStore((s) => s.deleteSlot);
+  const resetDraft = useDraftRankingStore((s) => s.resetDraft);
+
+  const isTemporarySession = activeProject === null;
+
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerShowCreate, setDrawerShowCreate] = useState(false);
+  const [showSaveDraftModal, setShowSaveDraftModal] = useState(false);
 
-  const [rankingTitle, setRankingTitle] = useState(
+  // Active-project controlled form state (only used when activeProject !== null)
+  const [projectRankingTitle, setProjectRankingTitle] = useState(
     () => activeProject?.ranking_config.title_text ?? "",
   );
-  const [videoHeightPercent, setVideoHeightPercent] = useState(
+  const [projectVideoHeight, setProjectVideoHeight] = useState(
     () => activeProject?.ranking_config.video_height_percent ?? DEFAULT_VIDEO_HEIGHT,
   );
-  const [backgroundColor, setBackgroundColor] = useState(
+  const [projectBackgroundColor, setProjectBackgroundColor] = useState(
     () => activeProject?.config.background_color ?? DEFAULT_BACKGROUND_COLOR,
   );
-  const [enableCaption, setEnableCaption] = useState(
+  const [projectEnableCaption, setProjectEnableCaption] = useState(
     () => activeProject?.ranking_config.enable_caption ?? false,
   );
-  const [customPlaybackOrder, setCustomPlaybackOrder] = useState(
+  const [projectCustomPlaybackOrder, setProjectCustomPlaybackOrder] = useState(
     () => activeProject?.ranking_config.custom_playback_order ?? true,
   );
-  const [playbackMode, setPlaybackMode] = useState<"manual" | "shuffle">(
+  const [projectPlaybackMode, setProjectPlaybackMode] = useState<"manual" | "shuffle">(
     () => activeProject?.ranking_config.playback_mode ?? "manual",
+  );
+
+  const slotFlushersRef = useRef<Map<string, () => Promise<void>>>(new Map());
+
+  const registerFlushPendingSave = useCallback(
+    (clipId: string, flushFn: () => Promise<void>) => {
+      slotFlushersRef.current.set(clipId, flushFn);
+      return () => {
+        slotFlushersRef.current.delete(clipId);
+      };
+    },
+    [],
   );
 
   // Sync active project state from Rust once on mount when inside the Tauri desktop runtime
@@ -62,59 +104,139 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
     }
   }, [refreshActiveProject]);
 
-  // Hydrate form controls ONLY when switching projects or after a saved draft update,
-  // so importing media into activeProject.media_assets never overwrites unsaved form edits.
+  // Hydrate persisted project form controls ONLY when switching projects or after a saved draft update,
+  // so importing media or editing ranking slots never overwrites unsaved title/settings edits.
   const activeProjectId = activeProject?.config.id ?? null;
   const activeRankingUpdatedAt = activeProject?.ranking_config.updated_at ?? null;
   useEffect(() => {
     const current = useProjectStore.getState().activeProject;
     if (!current) {
-      setRankingTitle("");
-      setVideoHeightPercent(DEFAULT_VIDEO_HEIGHT);
-      setBackgroundColor(DEFAULT_BACKGROUND_COLOR);
-      setEnableCaption(false);
-      setCustomPlaybackOrder(true);
-      setPlaybackMode("manual");
+      setProjectRankingTitle("");
+      setProjectVideoHeight(DEFAULT_VIDEO_HEIGHT);
+      setProjectBackgroundColor(DEFAULT_BACKGROUND_COLOR);
+      setProjectEnableCaption(false);
+      setProjectCustomPlaybackOrder(true);
+      setProjectPlaybackMode("manual");
       return;
     }
 
-    setRankingTitle(current.ranking_config.title_text);
-    setVideoHeightPercent(current.ranking_config.video_height_percent);
-    setBackgroundColor(current.config.background_color);
-    setEnableCaption(current.ranking_config.enable_caption);
-    setCustomPlaybackOrder(current.ranking_config.custom_playback_order);
-    setPlaybackMode(current.ranking_config.playback_mode);
+    setShowSaveDraftModal(false);
+    setProjectRankingTitle(current.ranking_config.title_text);
+    setProjectVideoHeight(current.ranking_config.video_height_percent);
+    setProjectBackgroundColor(current.config.background_color);
+    setProjectEnableCaption(current.ranking_config.enable_caption);
+    setProjectCustomPlaybackOrder(current.ranking_config.custom_playback_order);
+    setProjectPlaybackMode(current.ranking_config.playback_mode);
   }, [activeProjectId, activeRankingUpdatedAt]);
 
-  const handleSaveAsDraft = async () => {
-    const normalizedColor = backgroundColor.trim().toUpperCase();
+  const currentAssets = isTemporarySession ? draftMediaAssets : activeProject.media_assets;
 
-    if (!activeProject) {
-      const candidateName = rankingTitle.trim();
-      if (!candidateName) {
-        setDrawerShowCreate(true);
-        setDrawerOpen(true);
-        return;
-      }
+  const assetsById = useMemo(() => {
+    const map = new Map<string, MediaAsset>();
+    for (const asset of currentAssets) {
+      map.set(asset.id, asset);
+    }
+    return map;
+  }, [currentAssets]);
 
-      const created = await createProject({
-        name: candidateName,
-        background_color: normalizedColor,
-      });
-      if (!created) {
-        return;
-      }
+  const currentClips = useMemo(() => {
+    const raw = isTemporarySession ? draftClips : activeProject.ranking_clips;
+    return [...raw].sort((a, b) => a.rank_number - b.rank_number);
+  }, [activeProject, draftClips, isTemporarySession]);
+
+  const handleCloseActiveProject = async () => {
+    const closed = await closeProject();
+    if (closed) {
+      resetDraft();
+    }
+  };
+
+  const handleMoveSlotRank = async (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= currentClips.length) {
+      return;
+    }
+    const ids = currentClips.map((clip) => clip.id);
+    const currentId = ids[index]!;
+    ids[index] = ids[target]!;
+    ids[target] = currentId;
+
+    if (isTemporarySession) {
+      reorderDraftSlots(ids, true);
+      return;
+    }
+    await reorderRankingSlots(ids, true);
+  };
+
+  const handleReorderPlaybackOrder = (orderedIds: readonly string[]) => {
+    if (isTemporarySession) {
+      reorderDraftSlots(orderedIds, false);
+      return;
+    }
+    void reorderRankingSlots(orderedIds, false);
+  };
+
+  const handleDeleteSlot = (clipId: string) => {
+    if (isTemporarySession) {
+      deleteDraftSlot(clipId);
+      return;
+    }
+    void deleteRankingSlot(clipId);
+  };
+
+  const handleAddSlot = () => {
+    if (isTemporarySession) {
+      addDraftSlot();
+      return;
+    }
+    void addRankingSlot();
+  };
+
+  const flushAllPendingSlotEdits = async () => {
+    for (const flush of slotFlushersRef.current.values()) {
+      await flush();
+    }
+  };
+
+  const handleSaveAsDraftClick = async () => {
+    await flushAllPendingSlotEdits();
+
+    if (isTemporarySession) {
+      clearError();
+      setShowSaveDraftModal(true);
+      return;
     }
 
+    const normalizedColor = projectBackgroundColor.trim().toUpperCase();
     await saveDraft({
-      ranking_title: rankingTitle,
-      video_height_percent: videoHeightPercent,
+      ranking_title: projectRankingTitle,
+      video_height_percent: projectVideoHeight,
       background_color: normalizedColor,
-      enable_caption: enableCaption,
-      custom_playback_order: customPlaybackOrder,
-      playback_mode: playbackMode,
+      enable_caption: projectEnableCaption,
+      custom_playback_order: projectCustomPlaybackOrder,
+      playback_mode: projectPlaybackMode,
     });
   };
+
+  const handleCreateProjectFromDraft = async (projectInput: CreateProjectInput) => {
+    await flushAllPendingSlotEdits();
+    const payload = useDraftRankingStore.getState().buildCreateProjectPayload(projectInput);
+    const created = await saveTemporaryDraftAsProject(payload);
+    if (created) {
+      // Only clear temporary draft AFTER SQLite persistence succeeds!
+      resetDraft();
+      setShowSaveDraftModal(false);
+    }
+  };
+
+  const rankingTitle = isTemporarySession ? draftTitle : projectRankingTitle;
+  const videoHeightPercent = isTemporarySession ? draftVideoHeight : projectVideoHeight;
+  const backgroundColor = isTemporarySession ? draftBackgroundColor : projectBackgroundColor;
+  const enableCaption = isTemporarySession ? draftEnableCaption : projectEnableCaption;
+  const customPlaybackOrder = isTemporarySession
+    ? draftCustomPlaybackOrder
+    : projectCustomPlaybackOrder;
+  const playbackMode = isTemporarySession ? draftPlaybackMode : projectPlaybackMode;
 
   const previewWidth = activeProject?.config.width ?? 1080;
   const previewHeight = activeProject?.config.height ?? 1920;
@@ -138,15 +260,17 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
                 <button
                   type="button"
                   disabled={isMutating}
-                  onClick={() => void closeProject()}
+                  onClick={() => void handleCloseActiveProject()}
                   title="Close active project"
                   aria-label="Close active project"
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                  className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
                 >
                   <LogOut className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
                 </button>
               </div>
-            ) : null}
+            ) : (
+              <Badge tone="ranking">Unsaved Draft</Badge>
+            )}
           </div>
 
           <button
@@ -189,19 +313,19 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
               onDismissNotice={clearNotice}
             />
 
-            {/* Active Project Media Assets (visible immediately on open/reopen with Import & Relink) */}
-            {activeProject ? (
-              <ProjectMediaStrip
-                projectName={activeProject.config.name}
-                assets={activeProject.media_assets}
-              />
-            ) : null}
+            {/* Compact Collapsible Project Media Asset Library (always available in draft & project modes) */}
+            <ProjectMediaStrip
+              projectName={activeProject?.config.name ?? null}
+              isTemporarySession={isTemporarySession}
+              assets={currentAssets}
+              rankingClips={currentClips}
+            />
 
             {/* 1. Video Ranking Title & Formatting Toolbar */}
             <RankingTitleSection
               title={rankingTitle}
               disabled={isMutating}
-              onTitleChange={setRankingTitle}
+              onTitleChange={isTemporarySession ? setDraftTitle : setProjectRankingTitle}
             />
 
             {/* 2. General Setting */}
@@ -210,9 +334,13 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
               backgroundColor={backgroundColor}
               enableCaption={enableCaption}
               disabled={isMutating}
-              onVideoHeightChange={setVideoHeightPercent}
-              onBackgroundColorChange={setBackgroundColor}
-              onEnableCaptionChange={setEnableCaption}
+              onVideoHeightChange={isTemporarySession ? setDraftVideoHeight : setProjectVideoHeight}
+              onBackgroundColorChange={
+                isTemporarySession ? setDraftBackgroundColor : setProjectBackgroundColor
+              }
+              onEnableCaptionChange={
+                isTemporarySession ? setDraftEnableCaption : setProjectEnableCaption
+              }
             />
 
             {/* 3. Playback Order */}
@@ -220,33 +348,74 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
               customPlaybackOrder={customPlaybackOrder}
               playbackMode={playbackMode}
               disabled={isMutating}
-              onCustomPlaybackOrderChange={setCustomPlaybackOrder}
-              onPlaybackModeChange={setPlaybackMode}
+              rankingClips={currentClips}
+              assetsById={assetsById}
+              onCustomPlaybackOrderChange={
+                isTemporarySession ? setDraftCustomPlaybackOrder : setProjectCustomPlaybackOrder
+              }
+              onPlaybackModeChange={
+                isTemporarySession ? setDraftPlaybackMode : setProjectPlaybackMode
+              }
+              onReorderPlaybackOrder={handleReorderPlaybackOrder}
             />
 
-            {/* 4. Individual Ranking Clip Cards (keyed by project so stale temporary selections never leak across projects) */}
-            <div key={activeProjectId ?? "no-project"} className="flex flex-col gap-4">
-              <RankingClipCard rankNumber={1} defaultExpanded />
-              <RankingClipCard rankNumber={2} defaultExpanded={false} />
+            {/* 4. Individual Ranking Clip Cards */}
+            <div key={activeProjectId ?? "temp-draft-session"} className="flex flex-col gap-4">
+              {currentClips.map((clip, index) => (
+                <RankingClipCard
+                  key={clip.id}
+                  rankNumber={clip.rank_number}
+                  defaultExpanded={index === 0}
+                  clip={clip}
+                  isTemporarySession={isTemporarySession}
+                  assignedAsset={
+                    clip.media_asset_id ? (assetsById.get(clip.media_asset_id) ?? null) : null
+                  }
+                  projectAssets={currentAssets}
+                  canMoveUp={index > 0}
+                  canMoveDown={index < currentClips.length - 1}
+                  canDelete={currentClips.length > 1}
+                  onMoveUp={() => void handleMoveSlotRank(index, -1)}
+                  onMoveDown={() => void handleMoveSlotRank(index, 1)}
+                  onDelete={() => handleDeleteSlot(clip.id)}
+                  registerFlushPendingSave={registerFlushPendingSave}
+                />
+              ))}
             </div>
 
             {/* 5. Add More Video (Full-width dashed action bar matching Screenshot 5) */}
             <button
               type="button"
-              disabled
-              title="Adding clips activates once local media import is implemented"
-              className="flex w-full items-center justify-center gap-2 rounded-[10px] border border-dashed border-[var(--border-dashed)] bg-[var(--bg-panel)]/70 py-3.5 text-[12.5px] font-medium text-[var(--accent-primary-bright)] opacity-70 cursor-not-allowed"
+              disabled={isMutating}
+              onClick={handleAddSlot}
+              title="Add a new Video Ranking slot"
+              className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-[10px] border border-dashed border-[var(--border-dashed)] bg-[var(--bg-panel)]/70 py-3.5 text-[12.5px] font-medium text-[var(--accent-primary-bright)] transition-colors hover:bg-[var(--bg-hover)]/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Plus className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
               <span>Add More Video</span>
             </button>
+
+            {/* Inline Project Creation Form when Saving a Project-less Draft */}
+            {isTemporarySession && showSaveDraftModal ? (
+              <div role="region" aria-label="Save Draft as New Project">
+                <CreateProjectForm
+                  compact
+                  isSubmitting={isMutating}
+                  initialName={draftTitle.trim()}
+                  titleLabel="Save Draft as New Project"
+                  submitLabel="Create & Save Draft"
+                  onSubmit={handleCreateProjectFromDraft}
+                  onCancel={() => setShowSaveDraftModal(false)}
+                />
+              </div>
+            ) : null}
 
             {/* 6. Save as Draft & 7. Generate Video Ranking (Bottom Action Bar matching Screenshot 5) */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <button
                 type="button"
                 disabled={isMutating}
-                onClick={() => void handleSaveAsDraft()}
+                onClick={() => void handleSaveAsDraftClick()}
                 className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-[10px] bg-[var(--accent-primary)] px-4 text-[12.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-primary-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {isMutating ? (

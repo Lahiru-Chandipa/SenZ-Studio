@@ -32,6 +32,7 @@ pub fn run() -> Result<(), tauri::Error> {
         })
         .invoke_handler(tauri::generate_handler![
             commands::project::create_project,
+            commands::project::create_project_from_ranking_draft,
             commands::project::list_projects,
             commands::project::open_project,
             commands::project::close_project,

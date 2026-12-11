@@ -2,7 +2,11 @@ use tauri::State;
 
 use crate::domain::project::ProjectRegistryEntry;
 use crate::error::AppResult;
-use crate::services::{CreateProjectInput, ProjectDetails, ProjectService, SaveProjectDraftInput};
+use crate::media::ffprobe::MediaMetadataService;
+use crate::services::{
+    CreateProjectFromDraftInput, CreateProjectInput, ProjectDetails, ProjectService,
+    SaveProjectDraftInput,
+};
 
 #[tauri::command]
 pub async fn create_project(
@@ -10,6 +14,17 @@ pub async fn create_project(
     input: CreateProjectInput,
 ) -> AppResult<ProjectDetails> {
     service.create_project(input).await
+}
+
+#[tauri::command]
+pub async fn create_project_from_ranking_draft(
+    service: State<'_, ProjectService>,
+    metadata_service: State<'_, MediaMetadataService>,
+    input: CreateProjectFromDraftInput,
+) -> AppResult<ProjectDetails> {
+    service
+        .create_project_from_ranking_draft(input, metadata_service.inner())
+        .await
 }
 
 #[tauri::command]
