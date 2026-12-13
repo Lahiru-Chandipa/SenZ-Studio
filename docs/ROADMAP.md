@@ -4,13 +4,22 @@
 
 ---
 
-## Milestone 0: Documentation Foundation & Architecture Alignment *(Current — Completed)*
+## Milestone 0: Documentation Foundation & Architecture Alignment *(Completed)*
 - Establish product requirements, hybrid storage architecture, `rusqlite` (`bundled`) runtime design, shared composition/SVG overlay model, local FFmpeg development strategy, pre-packaging licensing gate, dark design system, testing strategy, and Antigravity rules.
 - **Exit Criteria:** All 14 foundational documents created, updated, and cross-checked with zero contradictions.
 
+### Canonical Seven-Milestone Roadmap Overview
+1. **Milestone 1 — Foundation** *(Completed)*
+2. **Milestone 2 — Media Import** *(Stages 1–3 Completed; Optional Direct HTTPS Download Deferred)*
+3. **Milestone 3 — Ranking Slots & Draft Workflow** *(Completed)*
+4. **Milestone 4 — Video Preview & Playback** *(In Progress)*
+5. **Milestone 5 — Video Composition** *(Planned)*
+6. **Milestone 6 — Video Rendering & Export** *(Planned)*
+7. **Milestone 7 — Polishing & Release** *(Planned)*
+
 ---
 
-## Milestone 1: App Shell, Toolchain & Hybrid Project Hub *(Completed)*
+## Milestone 1 — Foundation *(Completed)*
 **Goal:** Runnable Tauri 2 + React + Vite + Tailwind + Rust + Hybrid SQLite skeleton with Project creation, opening, closing, and backups.
 
 ### Step 1: Initial Application Scaffolding *(Completed)*
@@ -42,8 +51,8 @@
 
 ---
 
-## Milestone 2: Dual Media Import (Provider-Based URL + Local Files), Local FFprobe & Caching *(In Progress)*
-**Goal:** Implement both primary media-import workflows—provider-based URL import and local-file import—with strict security, rights compliance, FFprobe probing, and local caching.
+## Milestone 2 — Media Import *(Local Stages 1–3 Completed; Direct HTTPS Download Deferred)*
+**Goal:** Implement both primary media-import workflows—local-file import and optional provider-based direct HTTPS URL import—with strict security, rights compliance, FFprobe probing, SHA-256 deduplication, and SQLite persistence.
 
 ### Stage 1: Native Local Media Import *(Completed)*
 - Registered `tauri-plugin-dialog` in `src-tauri/src/lib.rs` (keeping `capabilities/default.json` at minimal `core:default` with no broad `fs` grants).
@@ -61,32 +70,36 @@
 - Implemented `src-tauri/src/media/persistence.rs` and atomic `ProjectDb::commit_imported_media_asset` (`BEGIN IMMEDIATE` transaction) persisting `media_assets` (`storage_mode = 'external'`, original user files untouched) + `import_jobs` (`completed` / `failed` / `cancelled`), deduplicating identical content by full SHA-256, detecting missing external media on project open/reopen (`is_missing`), and verifying full SHA-256 before accepting relinked files (`CONTENT_HASH_MISMATCH` on mismatch).
 - Added thin Rust commands (`import_local_media_files`, `list_project_media`, `relink_media_asset`), included `media_assets` in `ProjectDetails`, extracted `src/lib/schemas/time.ts` to keep Zod schemas acyclic, updated `useProjectStore`, and added `ProjectMediaStrip` + active-project persistence in `ClipImportSection` / `VideoRankingPage`.
 
-### Stage 4A: Ranking Slot Database & Rust IPC Foundation *(Completed — Prioritized Core Workflow)*
+### Remaining Deferred Media Import Stages *(Gated)*
+- **Direct HTTPS Media Downloader (Deferred):** Optional secure streaming direct HTTPS media downloader (`MediaDownloadManager` with `reqwest` `rustls` + `stream`, SSRF/DNS IP pinning, per-hop redirect validation, size limits, timeouts, `CancellationToken`, `.part` cleanup, magic-byte + `ffprobe` verification, atomic finalization) and full URL-import verification/QA sign-off.
+
+---
+
+## Milestone 3 — Ranking Slots & Draft Workflow *(Completed)*
+**Goal:** Deliver the complete Video Ranking slot workflow—database-backed per-slot media assignment, independent per-slot editing configuration, collapsible Project Media management, and an immediate project-less temporary draft session that promotes atomically to a persisted project on Save as Draft.
+
+### Stage 1: Ranking Slot Database & Rust IPC Foundation *(Completed)*
 - Added forward-only project migration `0003_ranking_clips_indexes.sql` (`idx_ranking_clips_media_asset` on `ranking_clips(media_asset_id)` and `idx_ranking_clips_rank_number` on `ranking_clips(ranking_config_id, rank_number ASC)`, upgrading `project.db` to schema v3 with automatic pre-migration backup for existing v1/v2 projects).
 - Implemented versioned `RankingClipProperties` (`schemaVersion: 1`, `src-tauri/src/domain/ranking.rs`) validating independent per-slot position offsets, rank badge appearance, title style, animation/transition presets, voiceover volume, and SFX gain.
 - Implemented `RankingService` (`src-tauri/src/services/ranking_service.rs`) and `ProjectDb` / `project_repo` helpers for idempotent 2-slot seeding (`Rank 1`, `Rank 2` without duplicating on repeated opens), `add_slot`, `assign_media_to_slot` (assign/replace/clear without deleting `media_assets` and validating project ownership), `import_and_assign_local_media_to_slot`, `update_slot` (integer microsecond trim bounds validated against source duration + independent per-slot properties), `reorder_slots` (playback order & optional rank renumbering), and `delete_slot` (keeping >= 1 slot and compacting ranks/order).
 - Added 7 thin `#[tauri::command]` handlers (`src-tauri/src/commands/ranking.rs`), hydrated `ranking_clips` inside `ProjectDetails` on project open/reopen, and added strict TypeScript Zod schemas + typed IPC client (`src/lib/schemas/ranking.ts`, `src/lib/ipc/ranking.ts`).
 
-### Stage 4B: Video Ranking Slot UI & Collapsible Project Media Integration *(Completed)*
+### Stage 2: Video Ranking Slot UI & Collapsible Project Media Integration *(Completed)*
 - Made `ProjectMediaStrip` compact and collapsible by default when healthy (auto-expanding when missing media requires relinking), showing slot usage counts (`Used in N slots`) while preserving the full underlying asset library and `Import Media` / `Relink` actions.
 - Added inline `ProjectMediaPicker` (`Choose from Project Media`) inside every ranking slot so already-imported project media can be assigned or replaced in one click without re-browsing Finder, alongside direct in-slot `Browse Files` importing (`import_and_assign_media_to_ranking_clip`).
 - Replaced `"No clip loaded"` with the actual assigned media filename, metadata summary, duration, and `Missing File` + inline `Relink` state in both the slot status bar and compact Clip Monitor.
 - Bound `Start at`, `End at` (integer microseconds + dynamic trimming timeline markers), `Volume` (`0%–200%`), `Video Title`, `Number Appearance`, `Size & Position`, `Voiceover` volume, `Animation & Transition`, and `SFX Gain` to each slot's independent persisted `RankingClip` record (extracted `RankingClipConfigTabs.tsx` and made `SliderBar` interactively accessible).
 - Enabled dynamic slot management (`+ Add More Video`, per-slot Delete with >= 1 slot guard, Up/Down rank reordering, custom `PlaybackOrderSection` row reordering + `Sync All`, and pending-slot flush on `Save as Draft`) with full restoration across close/reopen.
 
-### Stage 4C: Project-less Video Ranking Draft Workflow & Atomic Save-as-Project *(Completed)*
+### Stage 3: Project-less Video Ranking Draft Workflow & Atomic Save-as-Project *(Completed)*
 - Added explicit temporary draft store (`src/stores/draftRankingStore.ts`), strictly isolated from persisted `useProjectStore.activeProject`, allowing users to open **Video Ranking** with no active project and immediately edit global settings, import local media (with full `ffprobe` metadata), assign/replace/remove media across independent ranking slots, edit per-slot trim/volume/tabs, add/delete/reorder slots, and reorder `Playback Order` without any `"awaiting project"` blocking state.
 - Kept collapsible `Project Media` always visible (displaying temporary draft media and slot usage counts before saving, and persisted project assets or an explicit empty state after saving).
 - Hardened `ProjectDb::create_in_dir` and `DatabaseManager::create_project` / `open_project` to initialize new projects before closing an active project, provision `<ProjectDir>/assets/` + `assets/imported/` + `backups/` even when zero media are imported, and clean up partial folders on failure.
 - Added atomic `ProjectDb::save_complete_ranking_draft`, `DatabaseManager::rollback_created_project`, `ProjectService::create_project_from_ranking_draft`, and thin `#[tauri::command] create_project_from_ranking_draft`: clicking **Save as Draft** with no active project opens an inline project naming/creation form, creates the project, SHA-256-deduplicates and registers referenced local media, commits all global settings and ranking slots in one `BEGIN IMMEDIATE` transaction, switches to the new active project, and rolls back cleanly (preserving the frontend temporary draft) on any error. Clicking **Save as Draft** when a project is already active continues to save directly via `save_project_draft`.
 
-### Remaining Stages *(Deferred — Gated)*
-- **Stage 5 (Deferred):** Optional secure streaming direct HTTPS media downloader (`MediaDownloadManager` with `reqwest` `rustls` + `stream`, SSRF/DNS IP pinning, per-hop redirect validation, size limits, timeouts, `CancellationToken`, `.part` cleanup, magic-byte + `ffprobe` verification, atomic finalization).
-- **Stage 6 (Deferred):** Complete URL-import verification and manual QA sign-off.
-
 ---
 
-## Milestone 3: Video Preview & Playback *(In Progress — Prioritized Core Workflow)*
+## Milestone 4 — Video Preview & Playback *(In Progress)*
 **Goal:** Deliver secure local media playback, interactive Clip Monitor controls, and a live 9:16 Main Ranking Preview for the selected ranking slot without exposing arbitrary filesystem access.
 
 ### Stage 1: Secure Local Media Playback Transport *(Completed & Security-Hardened)*
@@ -96,54 +109,37 @@
   - Enforced RFC 9110 HTTP semantics (`HEAD` without `Range` always `200 OK` with full `Content-Length`, images `<= 32 MiB` return `200 OK`, case-insensitive `bytes=` `Range` returns bounded `206` `<= 2 MiB`, oversized non-Range `GET` returns `413 Payload Too Large` with `Accept-Ranges: bytes` and zero unsolicited `206`).
   - Added trusted-origin CORS derived from Tauri runtime config (`http://localhost:1420` dev / `tauri://localhost` prod, never `*`), `Vary: Origin`, `Access-Control-Expose-Headers`, `"main"` webview label checks, unexpected-origin `403` rejection, and deliberate absent-Origin allowance for native WKWebView media elements.
   - Closed file-access TOCTOU windows using single-handle validation + macOS `O_NOFOLLOW | O_NONBLOCK` + pre-read and post-read `fstat` (`size`, `mtime`, `dev`, `ino`, `ctime`), revoked stale `TemporaryDraft` grants on project open/create, enforced `active_project_id.is_none()` under write lock for draft grants, revoked project grants before `close_project` SQLite shutdown, propagated relink grant errors, and enforced exact `senzmedia://localhost/<64-hex>` URI parsing.
-- Recorded approved Milestone 3 architectural decisions: custom opaque `senzmedia://` protocol (Option A), native WKWebView playback with honest unsupported-preview fallback for `MKV` / unsupported `WebM` codecs & deferred FFmpeg proxies (Option A), and selected ranking slot as Main Preview target with deferred sequential Play All (Option A).
-- Added strict Zod schemas (`src/lib/schemas/playback.ts`) and typed IPC wrappers (`src/lib/ipc/playback.ts`), keeping `capabilities/default.json` at minimal `core:default` and narrowing `tauri.conf.json` CSP to `senzmedia:`. *(Live macOS WKWebView playback verification begins in Stage 2.)*
+- Recorded approved Milestone 4 architectural decisions: custom opaque `senzmedia://` protocol (Option A), native WKWebView playback with honest unsupported-preview fallback for `MKV` / unsupported `WebM` codecs & deferred FFmpeg proxies (Option A), and selected ranking slot as Main Preview target with deferred sequential Play All (Option A).
+- Added strict Zod schemas (`src/lib/schemas/playback.ts`) and typed IPC wrappers (`src/lib/ipc/playback.ts`), keeping `capabilities/default.json` at minimal `core:default` and narrowing `tauri.conf.json` CSP to `senzmedia:`.
 
-### Stage 2: Clip Monitor Controls *(Completed — Pending Live macOS WKWebView Runtime Verification)*
+### Stage 2: Clip Monitor Controls *(Completed & Manually Verified on macOS; Bug-Fix Pass Parts 1–2 Verified, Part 3 Awaiting Manual Verification)*
 - Added `src/stores/playbackStore.ts` (`usePlaybackStore`) coordinating the currently selected ranking slot and single active playback stream across ranking cards.
 - Added `src/features/video-ranking/useMediaPlaybackSource.ts` resolving only Rust-issued opaque `senzmedia://localhost/<grant_id>` descriptors through `resolveProjectMediaPlaybackSource` / `resolveTemporaryDraftPlaybackSource`, discarding stale in-flight responses when selection, asset, project scope, or mount state changes.
-- Extracted modular `src/features/video-ranking/ClipMonitorPlayer.tsx` wired into `RankingClipCard.tsx` and `VideoRankingPage.tsx` (preserving exact screenshot layout and keeping the right-side Main Preview panel untouched for Stage 3):
-  - Native HTML `<video>` / `<img>` / `<audio>` playback using `senzmedia://` URLs (zero raw filesystem paths in DOM).
-  - Working Play/Pause, interactive progress seek bar + trimming-timeline playhead needle & click-to-seek, tabular current time / total duration readouts, mute/unmute, native `[0.0, 1.0]` volume synchronization (preserving `0%–200%` slot gain for future export/optional Web Audio boost), trim boundary (`start_us`/`end_us`) enforcement, fullscreen toggle, loading/buffering/missing/replaced/unsupported-preview (`MKV`/codec) and revoked-grant error + Retry states, and deterministic cleanup (`pause()`, `removeAttribute("src")`, `load()`) on source change or unmount.
-- Verified with 5 automated frontend tests in `tests/unit/frontend/clipMonitorPlayer.test.tsx`; actual live macOS WKWebView `AVFoundation` playback (`MP4`/`MOV` seeking, audio, grant revocation) requires manual verification in `pnpm tauri dev`.
+- Extracted modular `src/features/video-ranking/ClipMonitorPlayer.tsx` wired into `RankingClipCard.tsx` and `VideoRankingPage.tsx` (preserving exact screenshot layout and keeping the right-side Main Preview panel untouched for Milestone 4, Stage 3):
+  - Native HTML `<video>` / `<img>` / `<audio>` playback using `senzmedia://` URLs (zero raw filesystem paths in DOM), verified live in macOS WKWebView (`MP4`, `MOV`, pause, seeking, trim boundaries, volume, slot switching, and 1.15 GB file streaming).
+  - Working Play/Pause, full-duration progress seek bar & trimming timeline (never rescaled to trimmed length) with pointer-drag scrubbing and keyboard controls, strict integer-microsecond `[trimStartUs, trimEndUs]` clamping across all seek paths, live trim boundary enforcement during active playback, exact BigInt decimal-to-microsecond End-at validation (`src/lib/time/trimTime.ts`), tabular current time / total duration readouts, mute/unmute, native `[0.0, 1.0]` volume synchronization (preserving `0%–200%` slot gain for future export/optional Web Audio boost), fullscreen toggle, loading/buffering/missing/replaced/unsupported-preview (`MKV`/codec) and revoked-grant error + Retry states, and deterministic cleanup (`pause()`, `removeAttribute("src")`, `load()`) on source change or unmount.
+- **Stage 2 Bug-Fix Pass Progress:**
+  - **Part 1 — Complete and manually verified:** Exact integer-microsecond decimal parsing and fractional-duration `End at` validation (`src/lib/time/trimTime.ts`, `tests/unit/frontend/trimTimeValidation.test.tsx`).
+  - **Part 2 — Complete and manually verified on macOS:** Full-duration timeline scaling, strict `[trimStartUs, trimEndUs]` seek clamping across progress bar/timeline/keyboard, pointer-drag scrubbing with listener cleanup, and live trim enforcement during active playback (`tests/unit/frontend/timelineTrimSeeking.test.tsx`; all 9 user-performed manual macOS tests passed).
+  - **Part 3 — Implemented & automated-tested (awaiting manual macOS verification):** Single-click playback after switching ranking slots via global monotonic `pendingPlayRequest` in `src/stores/playbackStore.ts`, `canplay` / `HAVE_FUTURE_DATA` readiness gating (never invoking `play()` merely on `loadedmetadata`), exact integer-microsecond `trimStartUs` start positioning, full request-identity invalidation on slot switch / asset replacement / source change / Pause / error / unmount, and silent `AbortError` handling (`tests/unit/frontend/singleClickSlotPlayback.test.tsx`).
+  - **Part 4 — Pending implementation and approval:** Project Media asset management (Rename display name only & safe Remove from project/draft without deleting external source files).
 
-### Upcoming Milestone 3 Stages *(Gated)*
-- **Stage 3 (Next):** Main 9:16 Ranking Preview foundation for the selected ranking slot (background color, video height, ranking title, rank badge, clip title, `Size & Position`, synchronized transport).
-- **Stage 4:** Cross-workflow playback synchronization, verification, and manual macOS QA sign-off.
-
----
-
-## Milestone 4: Multi-Track Timeline, Shared Composition Core & Clip Editing *(Planned)*
-**Goal:** Arrange, trim, split, and organize clips on a timeline backed by the canonical shared composition model and Undo/Redo.
-- Implement integer microsecond (`i64`) timebase utilities (`src/lib/time/` and Rust `domain/time`) and rational FPS frame snapping.
-- Define canonical shared composition data structures (`src/lib/composition/` mirrored in Rust `src-tauri/src/domain/composition`) for tracks, transforms, animations, and transitions.
-- Build Zustand `timelineStore` + reversible Command history (`Cmd+Z` / `Cmd+Shift+Z`) + transactional `timeline_apply_commands` persistence into `project.db`.
-- Build **Timeline UI**: ruler, zoom, playhead scrubbing, drag-from-Media-Bin, move across time/tracks, edge trim with duration tooltip, split at playhead (`S` / `Cmd+B`), delete, and magnetic snap lines.
-- **Exit Criteria:** User can build a multi-track timeline, trim/split/reorder clips, undo/redo, close/reopen the project, and recover identical timeline state.
+### Upcoming Milestone 4 Stages *(Gated)*
+- **Milestone 4, Stage 3 (Next after Bug-Fix Pass):** Main 9:16 Ranking Preview for the selected ranking slot (background color, video height, ranking title, rank badge, clip title, `Size & Position`, synchronized transport).
+- **Milestone 4, Stage 4:** Cross-workflow playback synchronization, verification, and manual macOS QA sign-off.
 
 ---
 
-## Milestone 4: Real-Time Preview Compositor & Audio Mixing
-**Goal:** Watch and scrub the assembled timeline using the shared composition evaluator with synchronized video, images, and multi-track audio.
-- Implement deterministic `evaluateCompositionAt(timeline, t)` engine consuming canonical composition definitions.
-- Build **Preview Canvas**: aspect-locked viewport (`9:16` / `16:9` / `1:1`), hardware `<video>` playback + image rendering via scoped `asset://` URLs, transform support (`fit/cover/fill`, `scale`, `x/y`, `opacity`).
-- Build Web Audio API mixer for timeline audio tracks + video clip audio (volume gain, fade-in/out, mute/solo).
-- Transport controls (`Space` play/pause, frame step `Left`/`Right`, timecode display) + optional local proxy generation for heavy 4K/HEVC clips.
-- **Exit Criteria:** Timeline plays smoothly with synchronized visuals and mixed BGM/SFX audio.
+## Milestone 5 — Video Composition *(Planned)*
+**Goal:** Unify multi-track timeline editing, shared composition evaluation, audio mixing, and SVG-based ranking/text overlays backed by empirical preview-vs-export visual parity testing.
+- **Multi-Track Timeline & Undo/Redo Core:** Expand integer microsecond (`i64`) timebase utilities (`src/lib/time/` and Rust `domain/time`) and rational FPS frame snapping; define canonical shared composition data structures (`src/lib/composition/` mirrored in Rust `src-tauri/src/domain/composition`); build Zustand `timelineStore` + reversible Command history (`Cmd+Z` / `Cmd+Shift+Z`) + transactional `timeline_apply_commands` persistence into `project.db`; build multi-track Timeline UI (ruler, zoom, playhead scrubbing, drag-from-Media-Bin, edge trim, split at playhead `S`/`Cmd+B`, magnetic snap).
+- **Real-Time Preview Compositor & Audio Mixing:** Implement deterministic `evaluateCompositionAt(timeline, t)` engine consuming canonical composition definitions, aspect-locked viewport (`9:16` / `16:9` / `1:1`) transforms (`fit/cover/fill`, `scale`, `x/y`, `opacity`), Web Audio API mixer for timeline audio tracks + video clip audio (volume gain, fade-in/out, mute/solo), sequential Play All, and optional local proxy generation for heavy 4K/HEVC clips.
+- **Ranking Overlays, Animations, Transitions & SVG Parity Spike:** Implement canonical SVG overlay templates (rank badges, titles/subtitles, countdown/auto-numbering) rendered in WebView preview and rasterized in Rust (`resvg`/`usvg` or evaluated alternative) into transparent RGBA frames; execute empirical preview-vs-export parity & frame-throughput benchmarks before Milestone 6; add Inspector controls, entrance/exit animations (Fade, Slide, Pop, Bounce), and between-clip transitions (`crossfade`, `slide_left`, `slide_right`, `wipe`, `dip_black`).
+- **Exit Criteria:** User can construct a complete animated Top-N ranking composition with multi-track clips, BGM/SFX, transitions, and SVG overlays with Undo/Redo and verified SVG rasterization parity.
 
 ---
 
-## Milestone 5: Ranking System, SVG Overlay Architecture & Parity Spike
-**Goal:** First-class ranking-video workflow with shared SVG overlay definitions and empirically tested preview-to-export rasterization.
-- Build **Ranking Tools** (Left Dock tab + `+ Add Rank` timeline action): auto-numbering (`10 -> 1` or `1 -> 10`), rank badge presets (Top-Left Pill, Center Impact Card, Bottom-Third Bar), title/subtitle fields.
-- Implement **SVG Overlay Representation**: canonical SVG template generator driven by `properties_json` for preview rendering, plus **Rust SVG-to-transparent-RGBA rasterizer prototype** (`resvg`/`usvg` or evaluated alternative).
-- Execute **Preview vs. Export Parity & Throughput Spike**: benchmark frame rasterization speed, test font resolution/kerning/alpha edges against WebView SVG preview, and fix layout discrepancies before Milestone 6.
-- Build **Inspector** controls for ranking/text styling and implement entrance/exit **Animations** (Fade, Slide, Pop, Bounce) and between-clip **Transitions** (`crossfade`, `slide_left`, `slide_right`, `wipe`, `dip_black`).
-- **Exit Criteria:** User can construct a complete animated Top-N ranking sequence in preview, and automated visual-diff tests validate SVG rasterization accuracy and frame throughput.
-
----
-
-## Milestone 6: Local FFmpeg Export Pipeline & Pre-Packaging Gate (v1 Complete)
+## Milestone 6 — Video Rendering & Export *(Planned)*
 **Goal:** Deterministic, high-quality local `.mp4` export completing the full 9-step v1 product workflow.
 - Implement distribution-independent Rust `RenderPlan` compiler and FFmpeg `-filter_complex` pipeline combining video/audio trims, canvas scaling/padding, transitions, audio mixing/fades, and rasterized transparent SVG overlay frames.
 - Stream `-progress pipe:1` events to **Export Modal** (`High`, `Balanced`, `Draft` presets, progress bar, ETA, Cancel, Reveal in Finder).
@@ -153,7 +149,8 @@
 
 ---
 
-## Post-v1 Expansion Milestones (Planned Architecture Extensions)
-- **M7 — Packaging, Performance & macOS Distribution:** Approved FFmpeg distribution/packaging, VideoToolbox hardware encoding (`h264_videotoolbox` / `hevc_videotoolbox`), ProRes export, `.app`/`.dmg` signing & notarization.
-- **M8 — Portability & Reusable Templates:** Portable project archive ("Collect External Media"), saved ranking badge styles, and local project templates.
-- **M9 — Advanced Editing Core:** Keyframe animation curves, speed ramping, and color adjustments.
+## Milestone 7 — Polishing & Release *(Planned)*
+**Goal:** Production macOS distribution, performance optimization, portability, and post-v1 creative polish.
+- **Packaging & macOS Distribution:** Approved FFmpeg distribution/packaging, hardware-accelerated encoding (`h264_videotoolbox` / `hevc_videotoolbox`, ProRes export), `.app`/`.dmg` signing & notarization, and confirmed macOS 13+ compatibility verification.
+- **Portability & Reusable Templates:** Portable project archive ("Collect External Media"), saved ranking badge styles, and local project templates.
+- **Advanced Editing Extensions:** Keyframe animation curves, speed ramping, color adjustments, and broader creative suite modules.

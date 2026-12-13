@@ -19,12 +19,16 @@ import {
   formatTimecodeUs,
   type MediaAsset,
 } from "../../lib/schemas/media";
+import {
+  clampSeekTargetToTrimRangeUs,
+  computeEffectiveTrimRangeUs,
+  evaluatePlaybackTrimBoundsUs,
+} from "../../lib/time/trimTime";
 import { usePlaybackStore } from "../../stores/playbackStore";
 import type { ClipSelectedMedia } from "./ClipImportSection";
 import { useMediaPlaybackSource } from "./useMediaPlaybackSource";
 
 const DEFAULT_IMAGE_DURATION_US = 3_000_000;
-const TRIM_END_EPSILON_US = 50_000;
 
 function MonitorKindIcon({ kind }: { kind: MediaAsset["kind"] }) {
   if (kind === "video") {
@@ -114,6 +118,24 @@ function clampPreviewVolume(volumePercent: number): number {
   return Math.max(0, Math.min(1, volumePercent / 100));
 }
 
+function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== "object") {
+    return false;
+  }
+  return "name" in err && (err as { name?: unknown }).name === "AbortError";
+}
+
+function hasFutureMediaData(el: HTMLMediaElement | null): boolean {
+  if (!el) {
+    return false;
+  }
+  const haveFutureData =
+    typeof HTMLMediaElement !== "undefined" && typeof HTMLMediaElement.HAVE_FUTURE_DATA === "number"
+      ? HTMLMediaElement.HAVE_FUTURE_DATA
+      : 3;
+  return el.readyState >= haveFutureData;
+}
+
 export interface ClipMonitorPlayerProps {
   rankNumber: number;
   clipId: string | null;
@@ -149,6 +171,9 @@ export function ClipMonitorPlayer({
   seekHandlerRef,
 }: ClipMonitorPlayerProps) {
   const activePlaybackClipId = usePlaybackStore((s) => s.activePlaybackClipId);
+  const pendingPlayRequest = usePlaybackStore((s) => s.pendingPlayRequest);
+  const requestPlayForClip = usePlaybackStore((s) => s.requestPlayForClip);
+  const clearPendingPlay = usePlaybackStore((s) => s.clearPendingPlay);
   const setActivePlaybackClip = usePlaybackStore((s) => s.setActivePlaybackClip);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -156,12 +181,19 @@ export function ClipMonitorPlayer({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const lastImageFrameTimeRef = useRef<number | null>(null);
+  const currentTimeUsRef = useRef<number>(Math.max(0, startUs));
+  const isMountedRef = useRef<boolean>(true);
+  const playAttemptSeqRef = useRef<number>(0);
+  const prevAssetIdRef = useRef<string | null>(assignedAsset?.id ?? null);
+  const prevSourceUrlRef = useRef<string | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [currentTimeUs, setCurrentTimeUs] = useState<number>(() => Math.max(0, startUs));
   const [loadedDurationUs, setLoadedDurationUs] = useState<number | null>(null);
+  const [hasLoadedMetadata, setHasLoadedMetadata] = useState(false);
+  const [isPlayableMediaReady, setIsPlayableMediaReady] = useState(false);
   const [runtimeError, setRuntimeError] = useState<MediaRuntimeError | null>(null);
   const [imageLoaded, setImageLoaded] = useState(false);
 
@@ -177,6 +209,29 @@ export function ClipMonitorPlayer({
   const sourceUrl = resolution.status === "ready" ? (resolvedSource?.url ?? null) : null;
   const mediaKind = assignedAsset?.kind ?? null;
 
+  const activePendingRequest =
+    isSelected &&
+    clipId !== null &&
+    assignedAsset !== null &&
+    pendingPlayRequest !== null &&
+    pendingPlayRequest.clipId === clipId &&
+    pendingPlayRequest.assetId === assignedAsset.id
+      ? pendingPlayRequest
+      : null;
+
+  const latestContextRef = useRef({
+    isSelected,
+    clipId,
+    assignedAssetId: assignedAsset?.id ?? null,
+    sourceUrl,
+  });
+  latestContextRef.current = {
+    isSelected,
+    clipId,
+    assignedAssetId: assignedAsset?.id ?? null,
+    sourceUrl,
+  };
+
   const effectiveDurationUs = (() => {
     if (!assignedAsset) {
       return fallbackSelectedMedia?.duration_us ?? 0;
@@ -184,18 +239,20 @@ export function ClipMonitorPlayer({
     if (assignedAsset.kind === "image") {
       return Math.max(endUs, DEFAULT_IMAGE_DURATION_US);
     }
-    if (loadedDurationUs !== null && loadedDurationUs > 0) {
-      return loadedDurationUs;
-    }
     if (assignedAsset.duration_us !== null && assignedAsset.duration_us > 0) {
       return assignedAsset.duration_us;
+    }
+    if (loadedDurationUs !== null && loadedDurationUs > 0) {
+      return loadedDurationUs;
     }
     return Math.max(0, endUs);
   })();
 
-  const trimStartUs = Math.max(0, Math.min(startUs, effectiveDurationUs));
-  const trimEndUs =
-    endUs > trimStartUs ? Math.min(endUs, effectiveDurationUs || endUs) : effectiveDurationUs;
+  const { trimStartUs, trimEndUs } = computeEffectiveTrimRangeUs(
+    startUs,
+    endUs,
+    effectiveDurationUs,
+  );
 
   const getActiveMediaElement = useCallback((): HTMLMediaElement | null => {
     if (mediaKind === "video") {
@@ -218,11 +275,97 @@ export function ClipMonitorPlayer({
   const reportTimeUs = useCallback(
     (nextUs: number) => {
       const clamped = Math.max(0, Math.round(nextUs));
+      currentTimeUsRef.current = clamped;
       setCurrentTimeUs(clamped);
       onPlayheadChange?.(clamped);
     },
     [onPlayheadChange],
   );
+
+  const pauseActivePlaybackAtUs = useCallback(
+    (targetUs: number) => {
+      const safeUs = Math.max(0, Math.round(targetUs));
+      const el = getActiveMediaElement();
+      if (el) {
+        try {
+          if (typeof el.pause === "function") {
+            el.pause();
+          }
+          el.currentTime = safeUs / 1_000_000;
+        } catch {
+          // Safe guard for teardown or unready elements.
+        }
+      }
+      stopRaf();
+      setIsPlaying(false);
+      if (clipId && usePlaybackStore.getState().activePlaybackClipId === clipId) {
+        setActivePlaybackClip(null);
+      }
+      reportTimeUs(safeUs);
+    },
+    [clipId, getActiveMediaElement, reportTimeUs, setActivePlaybackClip, stopRaf],
+  );
+
+  // Track mounted lifecycle and invalidate any in-flight or pending playback on unmount.
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      playAttemptSeqRef.current += 1;
+      const currentPending = usePlaybackStore.getState().pendingPlayRequest;
+      if (clipId && currentPending && currentPending.clipId === clipId) {
+        usePlaybackStore.getState().clearPendingPlay(currentPending.requestId);
+      }
+    };
+  }, [clipId]);
+
+  // Invalidate pending Play requests if the slot's assigned asset is replaced or removed.
+  useEffect(() => {
+    const nextAssetId = assignedAsset?.id ?? null;
+    if (prevAssetIdRef.current !== nextAssetId) {
+      prevAssetIdRef.current = nextAssetId;
+      playAttemptSeqRef.current += 1;
+      const currentPending = usePlaybackStore.getState().pendingPlayRequest;
+      if (
+        clipId &&
+        currentPending &&
+        currentPending.clipId === clipId &&
+        currentPending.assetId !== nextAssetId
+      ) {
+        clearPendingPlay(currentPending.requestId);
+      }
+    }
+  }, [assignedAsset?.id, clearPendingPlay, clipId]);
+
+  // Invalidate pending Play requests if an already-resolved playback source URL is replaced/cleared.
+  useEffect(() => {
+    const prevUrl = prevSourceUrlRef.current;
+    prevSourceUrlRef.current = sourceUrl;
+    if (prevUrl !== null && prevUrl !== sourceUrl) {
+      playAttemptSeqRef.current += 1;
+      const currentPending = usePlaybackStore.getState().pendingPlayRequest;
+      if (clipId && currentPending && currentPending.clipId === clipId) {
+        clearPendingPlay(currentPending.requestId);
+      }
+    }
+  }, [clearPendingPlay, clipId, sourceUrl]);
+
+  // Invalidate pending Play requests when resolution enters a non-playable or error state.
+  useEffect(() => {
+    const isResolutionFailed =
+      resolution.status === "missing" ||
+      resolution.status === "replaced" ||
+      resolution.status === "unsupported_preview" ||
+      resolution.status === "error" ||
+      resolution.status === "unavailable";
+    if (isResolutionFailed || runtimeError !== null) {
+      playAttemptSeqRef.current += 1;
+      const currentPending = usePlaybackStore.getState().pendingPlayRequest;
+      if (clipId && currentPending && currentPending.clipId === clipId) {
+        clearPendingPlay(currentPending.requestId);
+      }
+    }
+  }, [clearPendingPlay, clipId, resolution.status, runtimeError]);
 
   // Cleanup active media element decoders & buffers whenever source URL changes,
   // slot becomes unselected, or component unmounts.
@@ -230,6 +373,8 @@ export function ClipMonitorPlayer({
     setIsPlaying(false);
     setIsBuffering(false);
     setLoadedDurationUs(null);
+    setHasLoadedMetadata(false);
+    setIsPlayableMediaReady(false);
     setRuntimeError(null);
     setImageLoaded(false);
     reportTimeUs(trimStartUs);
@@ -238,6 +383,7 @@ export function ClipMonitorPlayer({
     const audioEl = audioRef.current;
 
     return () => {
+      playAttemptSeqRef.current += 1;
       stopRaf();
       for (const el of [videoEl, audioEl]) {
         if (!el) {
@@ -258,6 +404,17 @@ export function ClipMonitorPlayer({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceUrl, assignedAsset?.id, isSelected]);
+
+  // Detect already-buffered elements whose readyState is synchronously >= HAVE_FUTURE_DATA.
+  useEffect(() => {
+    if (!sourceUrl || mediaKind === "image") {
+      return;
+    }
+    const el = getActiveMediaElement();
+    if (hasFutureMediaData(el)) {
+      setIsPlayableMediaReady(true);
+    }
+  }, [getActiveMediaElement, mediaKind, sourceUrl]);
 
   // Keep native HTMLMediaElement volume and muted state synchronized with slot volume slider.
   useEffect(() => {
@@ -309,9 +466,11 @@ export function ClipMonitorPlayer({
           if (clipId && usePlaybackStore.getState().activePlaybackClipId === clipId) {
             setActivePlaybackClip(null);
           }
+          currentTimeUsRef.current = targetEndUs;
           onPlayheadChange?.(targetEndUs);
           return targetEndUs;
         }
+        currentTimeUsRef.current = nextUs;
         onPlayheadChange?.(nextUs);
         return nextUs;
       });
@@ -341,8 +500,15 @@ export function ClipMonitorPlayer({
 
   const seekToUs = useCallback(
     (targetUs: number) => {
-      const maxUs = effectiveDurationUs;
-      const clampedUs = Math.max(0, Math.min(maxUs, Math.round(targetUs)));
+      const clampedUs = clampSeekTargetToTrimRangeUs(targetUs, trimStartUs, trimEndUs);
+
+      // If user scrubs all the way to the trim-out point during active playback,
+      // pause cleanly at trimEndUs so playback never escapes past End at.
+      if (isPlaying && trimEndUs > trimStartUs && clampedUs >= trimEndUs) {
+        pauseActivePlaybackAtUs(trimEndUs);
+        return;
+      }
+
       reportTimeUs(clampedUs);
 
       const el = getActiveMediaElement();
@@ -354,10 +520,18 @@ export function ClipMonitorPlayer({
         }
       }
     },
-    [effectiveDurationUs, getActiveMediaElement, reportTimeUs, sourceUrl],
+    [
+      getActiveMediaElement,
+      isPlaying,
+      pauseActivePlaybackAtUs,
+      reportTimeUs,
+      sourceUrl,
+      trimEndUs,
+      trimStartUs,
+    ],
   );
 
-  // Expose seek callback to parent RankingClipCard so clicking the trimming timeline seeks cleanly.
+  // Expose seek callback to parent RankingClipCard so clicking/dragging the trimming timeline seeks cleanly.
   useEffect(() => {
     if (!seekHandlerRef) {
       return;
@@ -368,33 +542,266 @@ export function ClipMonitorPlayer({
     };
   }, [isSelected, seekHandlerRef, seekToUs, sourceUrl]);
 
-  // Keep playhead within updated trim bounds when user edits Start at / End at while paused.
+  // Enforce updated Start at / End at bounds immediately whether paused OR actively playing,
+  // avoiding unnecessary pauses or jumps when the playhead is already inside the updated range.
   useEffect(() => {
-    if (isPlaying || !sourceUrl) {
+    if (!sourceUrl) {
       return;
     }
-    if (currentTimeUs < trimStartUs) {
-      seekToUs(trimStartUs);
-    } else if (trimEndUs > trimStartUs && currentTimeUs > trimEndUs) {
-      seekToUs(trimEndUs);
+    const el = getActiveMediaElement();
+    const liveCurrentUs =
+      el && Number.isFinite(el.currentTime) && el.currentTime > 0
+        ? Math.round(el.currentTime * 1_000_000)
+        : currentTimeUsRef.current;
+
+    const decision = evaluatePlaybackTrimBoundsUs(liveCurrentUs, trimStartUs, trimEndUs);
+    if (decision.action === "keep") {
+      return;
+    }
+    if (decision.action === "seek_to_start") {
+      reportTimeUs(decision.targetUs);
+      if (el) {
+        try {
+          el.currentTime = decision.targetUs / 1_000_000;
+        } catch {
+          // Element may not have loaded metadata yet.
+        }
+      }
+      return;
+    }
+    // decision.action === "pause_at_end": clamp to trimEndUs and pause if playing
+    if (isPlaying || (el !== null && !el.paused)) {
+      pauseActivePlaybackAtUs(decision.targetUs);
+    } else {
+      reportTimeUs(decision.targetUs);
+      if (el) {
+        try {
+          el.currentTime = decision.targetUs / 1_000_000;
+        } catch {
+          // Element may not have loaded metadata yet.
+        }
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trimStartUs, trimEndUs]);
 
-  const handleTogglePlay = async () => {
-    if (!assignedAsset) {
+  const isAttemptStillValid = useCallback(
+    (attemptSeq: number, expectedAssetId: string, expectedSourceUrl: string): boolean => {
+      if (!isMountedRef.current || playAttemptSeqRef.current !== attemptSeq) {
+        return false;
+      }
+      const ctx = latestContextRef.current;
+      if (
+        !ctx.isSelected ||
+        ctx.assignedAssetId !== expectedAssetId ||
+        ctx.sourceUrl !== expectedSourceUrl
+      ) {
+        return false;
+      }
+      const storeSelectedId = usePlaybackStore.getState().selectedClipId;
+      if (ctx.clipId !== null && storeSelectedId !== null && storeSelectedId !== ctx.clipId) {
+        return false;
+      }
+      return true;
+    },
+    [],
+  );
+
+  const startMediaPlayback = useCallback(
+    async ({
+      expectedAssetId,
+      expectedSourceUrl,
+      forceApplyTrimStart,
+    }: {
+      expectedAssetId: string;
+      expectedSourceUrl: string;
+      forceApplyTrimStart: boolean;
+    }) => {
+      const attemptSeq = ++playAttemptSeqRef.current;
+      if (!isAttemptStillValid(attemptSeq, expectedAssetId, expectedSourceUrl)) {
+        return;
+      }
+
+      if (mediaKind === "image") {
+        const targetEndUs = trimEndUs > trimStartUs ? trimEndUs : DEFAULT_IMAGE_DURATION_US;
+        if (
+          forceApplyTrimStart ||
+          currentTimeUsRef.current < trimStartUs ||
+          currentTimeUsRef.current >= targetEndUs
+        ) {
+          reportTimeUs(trimStartUs);
+        }
+        if (clipId) {
+          setActivePlaybackClip(clipId);
+        }
+        setIsPlaying(true);
+        setRuntimeError(null);
+        return;
+      }
+
+      const el = getActiveMediaElement();
+      if (!el) {
+        return;
+      }
+
+      const liveUs = currentTimeUsRef.current;
+      const restartAtStart =
+        forceApplyTrimStart ||
+        liveUs < trimStartUs ||
+        (trimEndUs > trimStartUs && liveUs >= trimEndUs);
+
+      if (restartAtStart) {
+        reportTimeUs(trimStartUs);
+        const targetSec = trimStartUs / 1_000_000;
+        const currentElUs = Number.isFinite(el.currentTime)
+          ? Math.round(el.currentTime * 1_000_000)
+          : -1;
+        if (currentElUs !== trimStartUs) {
+          try {
+            el.currentTime = targetSec;
+          } catch {
+            // Safe fallback if element defers seek.
+          }
+        }
+      }
+
+      if (clipId) {
+        setActivePlaybackClip(clipId);
+      }
+
+      try {
+        const playPromise = el.play();
+        if (playPromise && typeof playPromise.then === "function") {
+          await playPromise;
+        }
+        if (!isAttemptStillValid(attemptSeq, expectedAssetId, expectedSourceUrl)) {
+          try {
+            if (typeof el.pause === "function") {
+              el.pause();
+            }
+          } catch {
+            // Ignore pause error on stale/unmounted element.
+          }
+          if (clipId && usePlaybackStore.getState().activePlaybackClipId === clipId) {
+            setActivePlaybackClip(null);
+          }
+          return;
+        }
+        setIsPlaying(true);
+        setRuntimeError(null);
+      } catch (err: unknown) {
+        const cancelledOrStale =
+          !isAttemptStillValid(attemptSeq, expectedAssetId, expectedSourceUrl) || isAbortError(err);
+        if (cancelledOrStale) {
+          if (clipId && usePlaybackStore.getState().activePlaybackClipId === clipId) {
+            setActivePlaybackClip(null);
+          }
+          if (isMountedRef.current) {
+            setIsPlaying(false);
+          }
+          return;
+        }
+        setIsPlaying(false);
+        if (clipId && usePlaybackStore.getState().activePlaybackClipId === clipId) {
+          setActivePlaybackClip(null);
+        }
+        const currentPending = usePlaybackStore.getState().pendingPlayRequest;
+        if (clipId && currentPending && currentPending.clipId === clipId) {
+          clearPendingPlay(currentPending.requestId);
+        }
+        setRuntimeError({
+          kind: "error",
+          title: "Playback Blocked",
+          message:
+            "Unable to start playback for this clip. Click Retry to reload the media source.",
+        });
+      }
+    },
+    [
+      clearPendingPlay,
+      clipId,
+      getActiveMediaElement,
+      isAttemptStillValid,
+      mediaKind,
+      reportTimeUs,
+      setActivePlaybackClip,
+      trimEndUs,
+      trimStartUs,
+    ],
+  );
+
+  // Fulfill a single pending Play request ONLY once the source is resolved and playable data
+  // is ready (`canplay` / `HAVE_FUTURE_DATA` for video/audio, `onLoad` for images), never
+  // merely on `loadedmetadata` or plain slot selection.
+  const readyForPendingPlay = mediaKind === "image" ? imageLoaded : isPlayableMediaReady;
+
+  useEffect(() => {
+    if (!activePendingRequest || !sourceUrl || runtimeError !== null || !readyForPendingPlay) {
       return;
     }
+
+    const store = usePlaybackStore.getState();
+    if (
+      !isMountedRef.current ||
+      !isSelected ||
+      store.pendingPlayRequest?.requestId !== activePendingRequest.requestId ||
+      (clipId !== null && store.selectedClipId !== null && store.selectedClipId !== clipId)
+    ) {
+      return;
+    }
+
+    clearPendingPlay(activePendingRequest.requestId);
+    void startMediaPlayback({
+      expectedAssetId: activePendingRequest.assetId,
+      expectedSourceUrl: sourceUrl,
+      forceApplyTrimStart: true,
+    });
+  }, [
+    activePendingRequest,
+    clearPendingPlay,
+    clipId,
+    isSelected,
+    readyForPendingPlay,
+    runtimeError,
+    sourceUrl,
+    startMediaPlayback,
+  ]);
+
+  const handleTogglePlay = async () => {
+    if (!assignedAsset || assignedAsset.is_missing) {
+      return;
+    }
+
+    // Pressing Pause/transport while Play is pending cancels the pending Play cleanly.
+    if (activePendingRequest) {
+      playAttemptSeqRef.current += 1;
+      clearPendingPlay(activePendingRequest.requestId);
+      return;
+    }
+
+    // Clicking Play on an unselected slot selects it AND preserves the user's Play intention.
     if (!isSelected) {
       onSelectSlot?.();
+      if (clipId) {
+        requestPlayForClip(clipId, assignedAsset.id);
+      }
       return;
     }
-    if (!sourceUrl || runtimeError) {
+
+    if (runtimeError) {
+      return;
+    }
+
+    if (!sourceUrl) {
+      if (resolution.status === "loading" && clipId) {
+        requestPlayForClip(clipId, assignedAsset.id);
+      }
       return;
     }
 
     if (mediaKind === "image") {
       if (isPlaying) {
+        playAttemptSeqRef.current += 1;
         stopRaf();
         setIsPlaying(false);
         if (clipId && activePlaybackClipId === clipId) {
@@ -402,14 +809,15 @@ export function ClipMonitorPlayer({
         }
         return;
       }
-      const targetEndUs = trimEndUs > trimStartUs ? trimEndUs : DEFAULT_IMAGE_DURATION_US;
-      if (currentTimeUs < trimStartUs || currentTimeUs >= targetEndUs - TRIM_END_EPSILON_US) {
-        reportTimeUs(trimStartUs);
+      if (!imageLoaded && clipId) {
+        requestPlayForClip(clipId, assignedAsset.id);
+        return;
       }
-      if (clipId) {
-        setActivePlaybackClip(clipId);
-      }
-      setIsPlaying(true);
+      await startMediaPlayback({
+        expectedAssetId: assignedAsset.id,
+        expectedSourceUrl: sourceUrl,
+        forceApplyTrimStart: false,
+      });
       return;
     }
 
@@ -419,6 +827,7 @@ export function ClipMonitorPlayer({
     }
 
     if (isPlaying || !el.paused) {
+      playAttemptSeqRef.current += 1;
       el.pause();
       setIsPlaying(false);
       if (clipId && activePlaybackClipId === clipId) {
@@ -427,35 +836,20 @@ export function ClipMonitorPlayer({
       return;
     }
 
-    const restartAtStart =
-      currentTimeUs < trimStartUs ||
-      (trimEndUs > trimStartUs && currentTimeUs >= trimEndUs - TRIM_END_EPSILON_US);
-    if (restartAtStart) {
-      seekToUs(trimStartUs);
+    // If neither metadata nor playable data has arrived yet on a freshly mounted element,
+    // defer playback cleanly until `canplay` / `HAVE_FUTURE_DATA`.
+    if (!hasLoadedMetadata && !isPlayableMediaReady && !hasFutureMediaData(el)) {
+      if (clipId) {
+        requestPlayForClip(clipId, assignedAsset.id);
+      }
+      return;
     }
 
-    if (clipId) {
-      setActivePlaybackClip(clipId);
-    }
-
-    try {
-      const playPromise = el.play();
-      if (playPromise && typeof playPromise.then === "function") {
-        await playPromise;
-      }
-      setIsPlaying(true);
-      setRuntimeError(null);
-    } catch {
-      setIsPlaying(false);
-      if (clipId && usePlaybackStore.getState().activePlaybackClipId === clipId) {
-        setActivePlaybackClip(null);
-      }
-      setRuntimeError({
-        kind: "error",
-        title: "Playback Blocked",
-        message: "Unable to start playback for this clip. Click Retry to reload the media source.",
-      });
-    }
+    await startMediaPlayback({
+      expectedAssetId: assignedAsset.id,
+      expectedSourceUrl: sourceUrl,
+      forceApplyTrimStart: false,
+    });
   };
 
   const handleMediaTimeUpdate = (el: HTMLMediaElement) => {
@@ -464,21 +858,28 @@ export function ClipMonitorPlayer({
       return;
     }
     const nextUs = Math.round(rawSec * 1_000_000);
-    if (trimEndUs > trimStartUs && nextUs >= trimEndUs && !el.paused) {
-      el.pause();
-      try {
-        el.currentTime = trimEndUs / 1_000_000;
-      } catch {
-        // Ignore seek errors during pause.
+    const decision = evaluatePlaybackTrimBoundsUs(nextUs, trimStartUs, trimEndUs);
+
+    if (decision.action === "pause_at_end") {
+      if (!el.paused || isPlaying) {
+        pauseActivePlaybackAtUs(decision.targetUs);
+      } else {
+        reportTimeUs(decision.targetUs);
       }
-      setIsPlaying(false);
-      if (clipId && usePlaybackStore.getState().activePlaybackClipId === clipId) {
-        setActivePlaybackClip(null);
-      }
-      reportTimeUs(trimEndUs);
       return;
     }
-    reportTimeUs(nextUs);
+
+    if (decision.action === "seek_to_start") {
+      try {
+        el.currentTime = decision.targetUs / 1_000_000;
+      } catch {
+        // Ignore seek errors during transition.
+      }
+      reportTimeUs(decision.targetUs);
+      return;
+    }
+
+    reportTimeUs(decision.targetUs);
   };
 
   const handleLoadedMetadata = (el: HTMLMediaElement) => {
@@ -495,7 +896,16 @@ export function ClipMonitorPlayer({
         // Safe fallback if browser defers initial seek.
       }
     }
+    setHasLoadedMetadata(true);
+    if (hasFutureMediaData(el)) {
+      setIsPlayableMediaReady(true);
+    }
     setIsBuffering(false);
+  };
+
+  const handleCanPlay = () => {
+    setIsBuffering(false);
+    setIsPlayableMediaReady(true);
   };
 
   const handleToggleFullscreen = () => {
@@ -526,10 +936,32 @@ export function ClipMonitorPlayer({
     sourceUrl !== null &&
     runtimeError === null;
 
+  const isTerminalNonPlayable =
+    assignedAsset === null ||
+    assignedAsset.is_missing ||
+    resolution.status === "missing" ||
+    resolution.status === "replaced" ||
+    resolution.status === "unsupported_preview" ||
+    resolution.status === "error" ||
+    resolution.status === "unavailable" ||
+    runtimeError !== null;
+
+  const isPendingPlay = activePendingRequest !== null;
+  const showPauseControl = isPlaying || isPendingPlay;
+  const isTransportButtonDisabled =
+    !isPendingPlay &&
+    (isTerminalNonPlayable || (isSelected && !isPlayableReady && resolution.status !== "loading"));
+
   const isAudioMutedVisual = isMuted || volumePercent <= 0;
-  const clampedSeekUs = Math.max(0, Math.min(effectiveDurationUs, currentTimeUs));
+  const clampedSeekUs = clampSeekTargetToTrimRangeUs(currentTimeUs, trimStartUs, trimEndUs);
   const seekPercent =
     effectiveDurationUs > 0 ? Math.min(100, (clampedSeekUs / effectiveDurationUs) * 100) : 0;
+  const trimRangeStartPercent =
+    effectiveDurationUs > 0 ? Math.min(100, (trimStartUs / effectiveDurationUs) * 100) : 0;
+  const trimRangeEndPercent =
+    effectiveDurationUs > 0
+      ? Math.max(trimRangeStartPercent, Math.min(100, (trimEndUs / effectiveDurationUs) * 100))
+      : 100;
 
   const monitorTimecode =
     assignedAsset || fallbackSelectedMedia?.duration_us
@@ -720,12 +1152,12 @@ export function ClipMonitorPlayer({
                 ref={videoRef}
                 src={sourceUrl}
                 playsInline
-                preload="metadata"
+                preload={isPendingPlay ? "auto" : "metadata"}
                 aria-label={`Video Rank ${rankNumber} video player`}
                 className="h-full w-full bg-black object-contain"
                 onLoadedMetadata={(event) => handleLoadedMetadata(event.currentTarget)}
                 onLoadedData={() => setIsBuffering(false)}
-                onCanPlay={() => setIsBuffering(false)}
+                onCanPlay={handleCanPlay}
                 onWaiting={() => setIsBuffering(true)}
                 onPlaying={() => {
                   setIsPlaying(true);
@@ -784,10 +1216,10 @@ export function ClipMonitorPlayer({
                 <audio
                   ref={audioRef}
                   src={sourceUrl}
-                  preload="metadata"
+                  preload={isPendingPlay ? "auto" : "metadata"}
                   aria-label={`Video Rank ${rankNumber} audio player`}
                   onLoadedMetadata={(event) => handleLoadedMetadata(event.currentTarget)}
-                  onCanPlay={() => setIsBuffering(false)}
+                  onCanPlay={handleCanPlay}
                   onWaiting={() => setIsBuffering(true)}
                   onPlaying={() => {
                     setIsPlaying(true);
@@ -846,12 +1278,24 @@ export function ClipMonitorPlayer({
 
       {/* Embedded Bottom Transport Bar matching Screenshot 5 */}
       <div className="shrink-0 bg-black/75 px-2.5 pt-1.5 pb-1.5 text-[var(--text-secondary)]">
-        {/* Interactive Seek Bar */}
+        {/* Interactive Full-Duration Seek Bar (clamped to active trim range) */}
         <div className="relative mb-1 flex h-2.5 items-center">
-          <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/20">
+          <div className="relative h-[3px] w-full overflow-hidden rounded-full bg-white/15">
             <div
-              className="h-full rounded-full bg-[var(--accent-primary-bright)]"
-              style={{ width: `${seekPercent}%` }}
+              aria-hidden="true"
+              className="absolute top-0 bottom-0 rounded-full bg-white/30"
+              style={{
+                left: `${trimRangeStartPercent}%`,
+                width: `${Math.max(0, trimRangeEndPercent - trimRangeStartPercent)}%`,
+              }}
+            />
+            <div
+              aria-hidden="true"
+              className="absolute top-0 bottom-0 rounded-full bg-[var(--accent-primary-bright)]"
+              style={{
+                left: `${trimRangeStartPercent}%`,
+                width: `${Math.max(0, seekPercent - trimRangeStartPercent)}%`,
+              }}
             />
           </div>
           <input
@@ -872,9 +1316,9 @@ export function ClipMonitorPlayer({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={!assignedAsset || (isSelected && !isPlayableReady)}
+              disabled={isTransportButtonDisabled}
               aria-label={
-                isPlaying
+                showPauseControl
                   ? `Pause Video Rank ${rankNumber}`
                   : `Play Video Rank ${rankNumber}`
               }
@@ -884,7 +1328,7 @@ export function ClipMonitorPlayer({
               }}
               className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--text-primary)] transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {isPlaying ? (
+              {showPauseControl ? (
                 <Pause className="h-3 w-3 fill-current" strokeWidth={1.7} aria-hidden="true" />
               ) : (
                 <Play className="h-3 w-3 fill-current" strokeWidth={1.7} aria-hidden="true" />

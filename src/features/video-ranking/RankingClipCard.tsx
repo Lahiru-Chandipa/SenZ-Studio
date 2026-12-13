@@ -19,6 +19,14 @@ import {
   type RankingClip,
   type RankingClipProperties,
 } from "../../lib/schemas/ranking";
+import {
+  clampSeekTargetToTrimRangeUs,
+  computeEffectiveTrimRangeUs,
+  formatSecondsInputUs,
+  pixelOffsetToSourceUs,
+  resolveAndValidateTrimBoundsUs,
+  resolveLiveTrimUs,
+} from "../../lib/time/trimTime";
 import { useDraftRankingStore } from "../../stores/draftRankingStore";
 import { useProjectStore } from "../../stores/projectStore";
 import { ClipImportSection, type ClipSelectedMedia } from "./ClipImportSection";
@@ -26,22 +34,6 @@ import { ClipMonitorPlayer } from "./ClipMonitorPlayer";
 import { RankingClipConfigTabs } from "./RankingClipConfigTabs";
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
-
-function usToSecondsInput(us: number): string {
-  return (Math.max(0, us) / 1_000_000).toFixed(1);
-}
-
-function parseSecondsToUs(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return null;
-  }
-  const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    return null;
-  }
-  return Math.round(parsed * 1_000_000);
-}
 
 function buildTimelineTicks(totalUs: number): string[] {
   const safeTotal = totalUs > 0 ? totalUs : 7_000_000;
@@ -56,6 +48,10 @@ function buildTimelineTicks(totalUs: number): string[] {
 interface SlotDraftState {
   startSecText: string;
   endSecText: string;
+  startEdited: boolean;
+  endEdited: boolean;
+  originalStartUs: number;
+  originalEndUs: number;
   volumePercent: number;
   titleText: string;
   properties: RankingClipProperties;
@@ -66,14 +62,22 @@ function draftFromClip(clip: RankingClip | null): SlotDraftState {
     return {
       startSecText: "0.0",
       endSecText: "0.0",
+      startEdited: false,
+      endEdited: false,
+      originalStartUs: 0,
+      originalEndUs: 0,
       volumePercent: 100,
       titleText: "",
       properties: DEFAULT_RANKING_CLIP_PROPERTIES,
     };
   }
   return {
-    startSecText: usToSecondsInput(clip.start_us),
-    endSecText: usToSecondsInput(clip.end_us),
+    startSecText: formatSecondsInputUs(clip.start_us),
+    endSecText: formatSecondsInputUs(clip.end_us),
+    startEdited: false,
+    endEdited: false,
+    originalStartUs: clip.start_us,
+    originalEndUs: clip.end_us,
     volumePercent: Math.round(clip.volume * 100),
     titleText: clip.title_text,
     properties: parseRankingClipProperties(clip.properties_json),
@@ -137,6 +141,23 @@ export function RankingClipCard({
   const [playheadUs, setPlayheadUs] = useState<number>(0);
 
   const seekHandlerRef = useRef<((targetUs: number) => void) | null>(null);
+  const timelineTrackRef = useRef<HTMLDivElement | null>(null);
+  const scrubCleanupRef = useRef<(() => void) | null>(null);
+  const [isScrubbingTimeline, setIsScrubbingTimeline] = useState(false);
+
+  const stopTimelineScrub = useCallback(() => {
+    if (scrubCleanupRef.current) {
+      scrubCleanupRef.current();
+      scrubCleanupRef.current = null;
+    }
+    setIsScrubbingTimeline(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopTimelineScrub();
+    };
+  }, [stopTimelineScrub]);
 
   const isDirtyRef = useRef(false);
   const lastSlotMediaKeyRef = useRef<string>(
@@ -165,32 +186,29 @@ export function RankingClipCard({
 
   const isPersisted = clip !== null;
 
+  const sourceDurationLimitUs =
+    assignedAsset && assignedAsset.kind !== "image" && assignedAsset.duration_us !== null
+      ? assignedAsset.duration_us
+      : null;
+
   const commitSlotState = useCallback(
     async (override?: Partial<SlotDraftState>) => {
       if (!clip) {
         return;
       }
       const next = { ...draftRef.current, ...override };
-      const parsedStartUs = parseSecondsToUs(next.startSecText);
-      const parsedEndUs = parseSecondsToUs(next.endSecText);
+      const resolvedTrim = resolveAndValidateTrimBoundsUs({
+        startText: next.startSecText,
+        endText: next.endSecText,
+        originalStartUs: next.originalStartUs,
+        originalEndUs: next.originalEndUs,
+        startEdited: next.startEdited,
+        endEdited: next.endEdited,
+        sourceDurationUs: sourceDurationLimitUs,
+      });
 
-      if (parsedStartUs === null || parsedEndUs === null) {
-        setTrimValidationError("Start and End times must be valid non-negative seconds.");
-        return;
-      }
-      if (parsedEndUs < parsedStartUs) {
-        setTrimValidationError("End time must be greater than or equal to Start time.");
-        return;
-      }
-      if (
-        assignedAsset &&
-        assignedAsset.kind !== "image" &&
-        assignedAsset.duration_us !== null &&
-        parsedEndUs > assignedAsset.duration_us
-      ) {
-        setTrimValidationError(
-          `End time cannot exceed source media duration (${formatDurationSecondsUs(assignedAsset.duration_us)}).`,
-        );
+      if (!resolvedTrim.ok) {
+        setTrimValidationError(resolvedTrim.error);
         return;
       }
 
@@ -220,10 +238,18 @@ export function RankingClipCard({
       };
 
       isDirtyRef.current = false;
+      setDraft((prev) => ({
+        ...prev,
+        startEdited: false,
+        endEdited: false,
+        originalStartUs: resolvedTrim.startUs,
+        originalEndUs: resolvedTrim.endUs,
+      }));
+
       const updatePayload = {
         clip_id: clip.id,
-        start_us: parsedStartUs,
-        end_us: parsedEndUs,
+        start_us: resolvedTrim.startUs,
+        end_us: resolvedTrim.endUs,
         volume: Math.max(0, Math.min(2, Number((next.volumePercent / 100).toFixed(2)))),
         title_text: next.titleText,
         properties: sanitizedProps,
@@ -236,7 +262,7 @@ export function RankingClipCard({
 
       await updateRankingSlot(updatePayload, { silentNotice: true });
     },
-    [assignedAsset, clip, isTemporarySession, updateDraftSlot, updateRankingSlot],
+    [clip, isTemporarySession, sourceDurationLimitUs, updateDraftSlot, updateRankingSlot],
   );
 
   // Register flush hook so clicking "Save as Draft" commits any unblurred slot edits first
@@ -251,8 +277,15 @@ export function RankingClipCard({
     });
   }, [clip, commitSlotState, registerFlushPendingSave]);
 
-  const parsedStartUs = parseSecondsToUs(draft.startSecText) ?? clip?.start_us ?? 0;
-  const parsedEndUs = parseSecondsToUs(draft.endSecText) ?? clip?.end_us ?? 0;
+  const { startUs: parsedStartUs, endUs: parsedEndUs } = resolveLiveTrimUs({
+    startText: draft.startSecText,
+    endText: draft.endSecText,
+    originalStartUs: draft.originalStartUs,
+    originalEndUs: draft.originalEndUs,
+    startEdited: draft.startEdited,
+    endEdited: draft.endEdited,
+    sourceDurationUs: sourceDurationLimitUs,
+  });
 
   const sourceTotalUs = isPersisted
     ? assignedAsset
@@ -262,18 +295,25 @@ export function RankingClipCard({
       : 7_000_000
     : (tempSelectedMedia?.duration_us ?? 7_000_000);
 
+  const { trimStartUs, trimEndUs } = computeEffectiveTrimRangeUs(
+    parsedStartUs,
+    parsedEndUs,
+    sourceTotalUs,
+  );
+  const clampedPlayheadUs = clampSeekTargetToTrimRangeUs(playheadUs, trimStartUs, trimEndUs);
+
   const timelineTicks = useMemo(() => buildTimelineTicks(sourceTotalUs), [sourceTotalUs]);
   const startPercent =
     isPersisted && assignedAsset && sourceTotalUs > 0
-      ? Math.max(0, Math.min(100, (parsedStartUs / sourceTotalUs) * 100))
+      ? Math.max(0, Math.min(100, (trimStartUs / sourceTotalUs) * 100))
       : 0;
   const endPercent =
     isPersisted && assignedAsset && sourceTotalUs > 0
-      ? Math.max(startPercent, Math.min(100, (parsedEndUs / sourceTotalUs) * 100))
+      ? Math.max(startPercent, Math.min(100, (trimEndUs / sourceTotalUs) * 100))
       : 100;
   const playheadPercent =
     isPersisted && assignedAsset && sourceTotalUs > 0
-      ? Math.max(0, Math.min(100, (playheadUs / sourceTotalUs) * 100))
+      ? Math.max(0, Math.min(100, (clampedPlayheadUs / sourceTotalUs) * 100))
       : 0;
 
   const endAtDisplay = isPersisted
@@ -284,21 +324,80 @@ export function RankingClipCard({
 
   const headerControlsDisabled = !isPersisted || isGlobalMutating || isSlotBusy;
 
-  const handleTimelineSeekClick = (event: React.MouseEvent<HTMLDivElement>) => {
-    if (!assignedAsset || sourceTotalUs <= 0) {
+  const seekTimelineAtClientX = useCallback(
+    (clientX: number) => {
+      const trackEl = timelineTrackRef.current;
+      if (!trackEl || !assignedAsset || sourceTotalUs <= 0) {
+        return;
+      }
+      const rect = trackEl.getBoundingClientRect();
+      if (rect.width <= 0) {
+        return;
+      }
+      const rawSourceUs = pixelOffsetToSourceUs(clientX, rect.left, rect.width, sourceTotalUs);
+      const clampedUs = clampSeekTargetToTrimRangeUs(rawSourceUs, trimStartUs, trimEndUs);
+      setPlayheadUs(clampedUs);
+      seekHandlerRef.current?.(clampedUs);
+    },
+    [assignedAsset, sourceTotalUs, trimEndUs, trimStartUs],
+  );
+
+  const handleTimelinePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !assignedAsset || sourceTotalUs <= 0) {
       return;
     }
     if (!isSelected) {
       onSelect?.();
       return;
     }
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) {
+
+    event.preventDefault();
+    stopTimelineScrub();
+    setIsScrubbingTimeline(true);
+    seekTimelineAtClientX(event.clientX);
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      moveEvent.preventDefault();
+      seekTimelineAtClientX(moveEvent.clientX);
+    };
+
+    const handlePointerEnd = () => {
+      stopTimelineScrub();
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerEnd);
+
+    scrubCleanupRef.current = () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
+    };
+  };
+
+  const handleTimelineKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!isPersisted || !assignedAsset || !isSelected || sourceTotalUs <= 0) {
       return;
     }
-    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    const targetUs = Math.round(ratio * sourceTotalUs);
-    seekHandlerRef.current?.(targetUs);
+    const stepUs = event.shiftKey ? 1_000_000 : 100_000;
+    let nextUs: number | null = null;
+    if (event.key === "ArrowLeft") {
+      nextUs = clampedPlayheadUs - stepUs;
+    } else if (event.key === "ArrowRight") {
+      nextUs = clampedPlayheadUs + stepUs;
+    } else if (event.key === "Home") {
+      nextUs = trimStartUs;
+    } else if (event.key === "End") {
+      nextUs = trimEndUs;
+    }
+    if (nextUs === null) {
+      return;
+    }
+    event.preventDefault();
+    const clampedUs = clampSeekTargetToTrimRangeUs(nextUs, trimStartUs, trimEndUs);
+    setPlayheadUs(clampedUs);
+    seekHandlerRef.current?.(clampedUs);
   };
 
   return (
@@ -444,7 +543,11 @@ export function RankingClipCard({
                       value={draft.startSecText}
                       onChange={(event) => {
                         isDirtyRef.current = true;
-                        setDraft((prev) => ({ ...prev, startSecText: event.target.value }));
+                        setDraft((prev) => ({
+                          ...prev,
+                          startSecText: event.target.value,
+                          startEdited: true,
+                        }));
                       }}
                       onBlur={() => void commitSlotState()}
                       onKeyDown={(event) => {
@@ -485,7 +588,11 @@ export function RankingClipCard({
                       value={draft.endSecText}
                       onChange={(event) => {
                         isDirtyRef.current = true;
-                        setDraft((prev) => ({ ...prev, endSecText: event.target.value }));
+                        setDraft((prev) => ({
+                          ...prev,
+                          endSecText: event.target.value,
+                          endEdited: true,
+                        }));
                       }}
                       onBlur={() => void commitSlotState()}
                       onKeyDown={(event) => {
@@ -566,14 +673,29 @@ export function RankingClipCard({
             </div>
 
             <div
-              onClick={handleTimelineSeekClick}
+              ref={timelineTrackRef}
+              role="slider"
+              tabIndex={isPersisted && assignedAsset && isSelected ? 0 : -1}
+              aria-label={`Video Rank ${rankNumber} timeline scrubber`}
+              aria-valuemin={trimStartUs}
+              aria-valuemax={trimEndUs}
+              aria-valuenow={clampedPlayheadUs}
+              aria-valuetext={formatDurationSecondsUs(clampedPlayheadUs)}
+              onPointerDown={handleTimelinePointerDown}
+              onKeyDown={handleTimelineKeyDown}
+              onDragStart={(event) => event.preventDefault()}
               className={[
-                "relative mx-3 h-[48px]",
-                isPersisted && assignedAsset ? "cursor-pointer" : "",
+                "relative mx-3 h-[48px] select-none touch-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--border-focus)]",
+                isPersisted && assignedAsset
+                  ? isScrubbingTimeline
+                    ? "cursor-grabbing"
+                    : "cursor-pointer"
+                  : "",
               ].join(" ")}
             >
               {isPersisted && assignedAsset ? (
                 <div
+                  data-testid={`timeline-selected-range-${rankNumber}`}
                   aria-hidden="true"
                   className="pointer-events-none absolute top-1 bottom-1 rounded-[4px] bg-[var(--accent-primary)]/18"
                   style={{
@@ -585,6 +707,7 @@ export function RankingClipCard({
 
               {isPersisted && assignedAsset && isSelected ? (
                 <div
+                  data-testid={`timeline-playhead-${rankNumber}`}
                   aria-hidden="true"
                   className="pointer-events-none absolute top-0 bottom-0 z-10 w-[2px] -translate-x-1/2 bg-[var(--playhead-color)]"
                   style={{ left: `${playheadPercent}%` }}
@@ -592,6 +715,7 @@ export function RankingClipCard({
               ) : null}
 
               <div
+                data-testid={`timeline-trim-in-${rankNumber}`}
                 className="pointer-events-none absolute top-0 bottom-0 flex -translate-x-1/2 flex-col items-center"
                 style={{ left: `${startPercent}%` }}
               >
@@ -602,6 +726,7 @@ export function RankingClipCard({
               </div>
 
               <div
+                data-testid={`timeline-trim-out-${rankNumber}`}
                 className="pointer-events-none absolute top-0 bottom-0 flex -translate-x-1/2 flex-col items-center"
                 style={{ left: `${endPercent}%` }}
               >
