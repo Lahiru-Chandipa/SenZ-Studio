@@ -9,7 +9,7 @@ use crate::db::{DatabaseManager, ProjectDb};
 use crate::domain::project::{
     MediaAsset, ProjectConfig, ProjectRegistryEntry, RankingClip, RankingConfig,
 };
-use crate::domain::ranking::{RankingClipProperties, validate_gain};
+use crate::domain::ranking::{RankingClipProperties, validate_clip_volume};
 use crate::domain::time::{Microseconds, RationalFps, validate_non_negative_us};
 use crate::error::{AppError, AppResult};
 use crate::media::ffprobe::MediaMetadataService;
@@ -277,7 +277,7 @@ impl ProjectService {
                     clip.rank_number, clip.end_us, clip.start_us
                 )));
             }
-            validate_gain("volume", clip.volume)?;
+            validate_clip_volume("volume", clip.volume)?;
             if clip.title_text.chars().count() > 200
                 || clip.title_text.chars().any(char::is_control)
             {

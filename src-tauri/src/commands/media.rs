@@ -11,7 +11,8 @@ use crate::media::local_import::{
     self, LocalImportPolicy, LocalMediaBatchResult, PickLocalMediaResult, ValidatedLocalMedia,
 };
 use crate::media::persistence::{
-    self, LocalMediaImportOutcome, relink_external_media_asset, verify_and_list_project_media,
+    self, LocalMediaImportOutcome, RemoveProjectMediaOutcome, relink_external_media_asset,
+    verify_and_list_project_media,
 };
 use crate::media::playback::{MediaPlaybackRegistry, MediaPlaybackSource, PlaybackScopeKind};
 use crate::services::ProjectService;
@@ -43,6 +44,21 @@ pub struct ImportLocalMediaInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct RelinkMediaAssetInput {
     pub asset_id: String,
+}
+
+/// Request payload for `remove_project_media_asset`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RemoveProjectMediaAssetInput {
+    pub asset_id: String,
+    #[serde(default)]
+    pub unassign_ranking_slots: bool,
+}
+
+/// Request payload for `remove_all_project_media_assets`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RemoveAllProjectMediaInput {
+    #[serde(default)]
+    pub unassign_ranking_slots: bool,
 }
 
 /// Request payload for `resolve_media_playback_source`.
@@ -339,8 +355,76 @@ pub async fn resolve_media_playback_source(
 }
 
 #[tauri::command]
+pub async fn remove_project_media_asset(
+    project_service: State<'_, ProjectService>,
+    playback_registry: State<'_, MediaPlaybackRegistry>,
+    input: RemoveProjectMediaAssetInput,
+) -> AppResult<RemoveProjectMediaOutcome> {
+    let project_db = project_service
+        .db_manager()
+        .active_project()
+        .await
+        .ok_or_else(|| AppError::NotFound("No active project is open.".to_string()))?;
+
+    let cfg = project_db.get_project_config().await?.ok_or_else(|| {
+        AppError::NotFound("Active project configuration is missing.".to_string())
+    })?;
+
+    let outcome = persistence::remove_project_media_asset(
+        &project_db,
+        &input.asset_id,
+        input.unassign_ranking_slots,
+    )
+    .await?;
+
+    for removed_id in &outcome.removed_asset_ids {
+        playback_registry.revoke_project_asset(&cfg.id, removed_id)?;
+    }
+
+    Ok(outcome)
+}
+
+#[tauri::command]
+pub async fn remove_all_project_media_assets(
+    project_service: State<'_, ProjectService>,
+    playback_registry: State<'_, MediaPlaybackRegistry>,
+    input: Option<RemoveAllProjectMediaInput>,
+) -> AppResult<RemoveProjectMediaOutcome> {
+    let project_db = project_service
+        .db_manager()
+        .active_project()
+        .await
+        .ok_or_else(|| AppError::NotFound("No active project is open.".to_string()))?;
+
+    let cfg = project_db.get_project_config().await?.ok_or_else(|| {
+        AppError::NotFound("Active project configuration is missing.".to_string())
+    })?;
+
+    let opts = input.unwrap_or_default();
+    let outcome =
+        persistence::remove_all_project_media_assets(&project_db, opts.unassign_ranking_slots)
+            .await?;
+
+    // Revoke all playback grants for this project while keeping active_project_id intact
+    // so subsequent imports into this still-open project remain authorized.
+    if !outcome.removed_asset_ids.is_empty() {
+        playback_registry.revoke_project_grants_only(&cfg.id)?;
+    }
+
+    Ok(outcome)
+}
+
+#[tauri::command]
 pub async fn revoke_temporary_playback_grants(
     playback_registry: State<'_, MediaPlaybackRegistry>,
 ) -> AppResult<usize> {
     playback_registry.revoke_temporary_drafts()
+}
+
+#[tauri::command]
+pub async fn revoke_temporary_playback_grant_for_path(
+    playback_registry: State<'_, MediaPlaybackRegistry>,
+    canonical_path: String,
+) -> AppResult<bool> {
+    playback_registry.revoke_temporary_draft_path(&canonical_path)
 }

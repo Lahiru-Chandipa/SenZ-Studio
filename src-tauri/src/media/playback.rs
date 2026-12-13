@@ -532,6 +532,45 @@ impl MediaPlaybackRegistry {
         Ok(count)
     }
 
+    /// Immediately revokes all grants belonging to a specific project ID WITHOUT clearing
+    /// `active_project_id`. Used when clearing Project Media inside an open active project
+    /// so removed tokens are invalidated immediately while subsequent imports remain authorized.
+    pub fn revoke_project_grants_only(&self, project_id: &str) -> AppResult<usize> {
+        let mut state = self.write_state()?;
+        let matching_ids: Vec<String> = state
+            .grants
+            .iter()
+            .filter_map(|(id, grant)| match &grant.scope {
+                PlaybackScope::Project { project_id: owner } if owner == project_id => {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+
+        let count = matching_ids.len();
+        for id in matching_ids {
+            remove_grant_locked(&mut state, &id);
+        }
+        Ok(count)
+    }
+
+    /// Revokes any existing temporary project-less draft grant for a specific canonical path.
+    /// Strictly reduces privileges: never opens files or issues grants.
+    pub fn revoke_temporary_draft_path(&self, canonical_path: &str) -> AppResult<bool> {
+        let trimmed = canonical_path.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let mut state = self.write_state()?;
+        let lookup = PathBuf::from(trimmed);
+        if let Some(grant_id) = state.by_draft_path.get(&lookup).cloned() {
+            remove_grant_locked(&mut state, &grant_id);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Revokes any existing grant for a specific `(project_id, asset_id)` pair.
     pub fn revoke_project_asset(&self, project_id: &str, asset_id: &str) -> AppResult<bool> {
         let mut state = self.write_state()?;

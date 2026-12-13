@@ -148,10 +148,14 @@ export interface ClipMonitorPlayerProps {
   startUs: number;
   /** Integer microseconds */
   endUs: number;
-  /** Slot volume percentage (0–200 persisted; preview audio clamped cleanly to 0–100%) */
+  /** Slot volume percentage (strictly 0–100%) */
   volumePercent: number;
+  /** Optional controlled mute state synchronized with RankingClipCard's Volume row */
+  isMuted?: boolean;
+  onToggleMute?: () => void;
   onSelectSlot?: () => void;
   onPlayheadChange?: (currentTimeUs: number) => void;
+  onSourceDurationDetected?: (durationUs: number) => void;
   seekHandlerRef?: MutableRefObject<((targetUs: number) => void) | null>;
 }
 
@@ -166,8 +170,11 @@ export function ClipMonitorPlayer({
   startUs,
   endUs,
   volumePercent,
+  isMuted: controlledMuted,
+  onToggleMute,
   onSelectSlot,
   onPlayheadChange,
+  onSourceDurationDetected,
   seekHandlerRef,
 }: ClipMonitorPlayerProps) {
   const activePlaybackClipId = usePlaybackStore((s) => s.activePlaybackClipId);
@@ -189,7 +196,8 @@ export function ClipMonitorPlayer({
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
+  const [localIsMuted, setLocalIsMuted] = useState(false);
+  const isMuted = controlledMuted ?? localIsMuted;
   const [currentTimeUs, setCurrentTimeUs] = useState<number>(() => Math.max(0, startUs));
   const [loadedDurationUs, setLoadedDurationUs] = useState<number | null>(null);
   const [hasLoadedMetadata, setHasLoadedMetadata] = useState(false);
@@ -884,7 +892,9 @@ export function ClipMonitorPlayer({
 
   const handleLoadedMetadata = (el: HTMLMediaElement) => {
     if (Number.isFinite(el.duration) && el.duration > 0) {
-      setLoadedDurationUs(Math.round(el.duration * 1_000_000));
+      const probedUs = Math.round(el.duration * 1_000_000);
+      setLoadedDurationUs(probedUs);
+      onSourceDurationDetected?.(probedUs);
     }
     const clampedVol = clampPreviewVolume(volumePercent);
     el.volume = clampedVol;
@@ -1249,14 +1259,6 @@ export function ClipMonitorPlayer({
               <span className="max-w-[78%] truncate rounded bg-black/60 px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--text-primary)] backdrop-blur-xs">
                 {assignedAsset.display_name}
               </span>
-              {volumePercent > 100 ? (
-                <span
-                  title="Preview audio is capped at 100% natively; full gain is preserved for export"
-                  className="font-mono-code rounded bg-black/65 px-1.5 py-0.5 text-[9px] text-[var(--track-ranking)]"
-                >
-                  100% max
-                </span>
-              ) : null}
             </div>
 
             {isBuffering ? (
@@ -1355,7 +1357,11 @@ export function ClipMonitorPlayer({
               aria-pressed={isAudioMutedVisual}
               onClick={(event) => {
                 event.stopPropagation();
-                setIsMuted((prev) => !prev);
+                if (onToggleMute) {
+                  onToggleMute();
+                } else {
+                  setLocalIsMuted((prev) => !prev);
+                }
               }}
               className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--text-secondary)] transition-colors hover:bg-white/10 hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-40"
             >

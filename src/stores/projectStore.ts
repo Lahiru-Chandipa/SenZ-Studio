@@ -18,7 +18,12 @@ import type {
   ProjectRegistryEntry,
   SaveProjectDraftInput,
 } from "../lib/schemas/project";
-import type { RankingClip, UpdateRankingClipInput } from "../lib/schemas/ranking";
+import type {
+  RankingClip,
+  RemoveProjectMediaOutcome,
+  UpdateRankingClipInput,
+} from "../lib/schemas/ranking";
+import { usePlaybackStore } from "./playbackStore";
 
 export type LocalMediaSelectionOutcome =
   | { mode: "cancelled" }
@@ -74,6 +79,13 @@ export interface ProjectStoreState {
   saveDraft: (input: SaveProjectDraftInput) => Promise<ProjectDetails | null>;
   importLocalMedia: (input?: ImportLocalMediaInput) => Promise<LocalMediaSelectionOutcome>;
   relinkProjectMedia: (assetId: string) => Promise<MediaAsset | null>;
+  removeProjectMediaAsset: (
+    assetId: string,
+    unassignRankingSlots?: boolean,
+  ) => Promise<RemoveProjectMediaOutcome | null>;
+  removeAllProjectMediaAssets: (
+    unassignRankingSlots?: boolean,
+  ) => Promise<RemoveProjectMediaOutcome | null>;
   addRankingSlot: () => Promise<RankingClip[] | null>;
   assignMediaToSlot: (clipId: string, mediaAssetId: string | null) => Promise<RankingClip | null>;
   importAndAssignMediaToSlot: (
@@ -414,6 +426,92 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     } catch (err: unknown) {
       const normalized = normalizeIpcError(err);
       set({ error: normalized });
+      return null;
+    }
+  },
+
+  removeProjectMediaAsset: async (assetId, unassignRankingSlots = true) => {
+    set({ isMutating: true, error: null });
+    try {
+      const targetName =
+        get().activeProject?.media_assets.find((a) => a.id === assetId)?.display_name ?? "asset";
+      const outcome = await mediaIpc.removeProjectMediaAsset({
+        asset_id: assetId,
+        unassign_ranking_slots: unassignRankingSlots,
+      });
+
+      const playback = usePlaybackStore.getState();
+      for (const affectedClipId of outcome.affected_clip_ids) {
+        if (playback.activePlaybackClipId === affectedClipId) {
+          playback.setActivePlaybackClip(null);
+        }
+        if (playback.pendingPlayRequest?.clipId === affectedClipId) {
+          playback.clearPendingPlay(playback.pendingPlayRequest.requestId);
+        }
+      }
+
+      const notice =
+        outcome.affected_clip_ids.length > 0
+          ? `Removed "${targetName}" from Project Media and cleared ${outcome.affected_clip_ids.length} assigned ${outcome.affected_clip_ids.length === 1 ? "slot" : "slots"}. Original file on disk was not deleted.`
+          : `Removed "${targetName}" from Project Media. Original file on disk was not deleted.`;
+
+      set((state) => ({
+        activeProject: state.activeProject
+          ? {
+              ...state.activeProject,
+              media_assets: outcome.media_assets,
+              ranking_clips: outcome.ranking_clips,
+            }
+          : state.activeProject,
+        isMutating: false,
+        notice,
+      }));
+      return outcome;
+    } catch (err: unknown) {
+      set({
+        error: normalizeIpcError(err),
+        isMutating: false,
+      });
+      return null;
+    }
+  },
+
+  removeAllProjectMediaAssets: async (unassignRankingSlots = true) => {
+    set({ isMutating: true, error: null });
+    try {
+      const outcome = await mediaIpc.removeAllProjectMediaAssets({
+        unassign_ranking_slots: unassignRankingSlots,
+      });
+
+      const playback = usePlaybackStore.getState();
+      playback.setActivePlaybackClip(null);
+      playback.clearPendingPlay();
+
+      const removedCount = outcome.removed_asset_ids.length;
+      const notice =
+        removedCount === 0
+          ? "Project Media is already empty."
+          : outcome.affected_clip_ids.length > 0
+            ? `Removed all ${removedCount} ${removedCount === 1 ? "asset" : "assets"} from Project Media and cleared ${outcome.affected_clip_ids.length} assigned ${outcome.affected_clip_ids.length === 1 ? "slot" : "slots"}. Original files on disk were not deleted.`
+            : `Removed all ${removedCount} ${removedCount === 1 ? "asset" : "assets"} from Project Media. Original files on disk were not deleted.`;
+
+      set((state) => ({
+        activeProject: state.activeProject
+          ? {
+              ...state.activeProject,
+              media_assets: outcome.media_assets,
+              ranking_clips: outcome.ranking_clips,
+            }
+          : state.activeProject,
+        isMutating: false,
+        notice,
+      }));
+      return outcome;
+    } catch (err: unknown) {
+      set({
+        error: normalizeIpcError(err),
+        isMutating: false,
+      });
       return null;
     }
   },

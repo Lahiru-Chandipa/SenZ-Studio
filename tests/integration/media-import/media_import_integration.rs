@@ -961,7 +961,7 @@ async fn create_project_from_ranking_draft_persists_settings_deduplicated_media_
                         temp_media_id: Some("temp-wav".to_string()),
                         start_us: 0,
                         end_us: 50_000,
-                        volume: 1.25,
+                        volume: 0.95,
                         title_text: "Second Place".to_string(),
                         properties: RankingClipProperties::default(),
                     },
@@ -2346,6 +2346,247 @@ async fn playback_registry_enforces_finder_only_draft_promotion_project_transiti
         StatusCode::NOT_FOUND
     );
     assert_eq!(registry.active_grant_count(), 0);
+
+    service.db_manager().shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn project_media_removal_and_delete_all_preserve_external_files_and_revoke_grants_safely() {
+    use senz_studio_lib::media::persistence::{
+        remove_all_project_media_assets, remove_project_media_asset,
+    };
+    use senz_studio_lib::media::playback::MediaPlaybackRegistry;
+    use tauri::http::{Method, Request, StatusCode};
+
+    let ws = IsolatedMediaDir::new("media-removal");
+    let global_db = GlobalDb::open_at(ws.path().join("app.db"))
+        .await
+        .expect("open global db");
+    let service = ProjectService::new(DatabaseManager::new(global_db), ws.path().join("projects"));
+    let metadata_service = MediaMetadataService::default();
+    let registry = MediaPlaybackRegistry::with_origin("http://localhost:1420");
+
+    let external_dir = ws.path().join("user-external-media");
+    fs::create_dir_all(&external_dir).expect("create external dir");
+    let external_png = external_dir.join("poster.png");
+    let external_wav = external_dir.join("sound.wav");
+    fs::copy(fixtures_dir().join("images/sample-1x1.png"), &external_png).expect("copy png");
+    fs::copy(
+        fixtures_dir().join("audio/sample-silence.wav"),
+        &external_wav,
+    )
+    .expect("copy wav");
+
+    // 0. Temporary draft single-path grant revocation removes ONLY the targeted path
+    let draft_png_grant = registry
+        .issue_temporary_draft_grant(external_png.clone(), LocalImportPolicy::default())
+        .await
+        .expect("draft png grant");
+    let draft_wav_grant = registry
+        .issue_temporary_draft_grant(external_wav.clone(), LocalImportPolicy::default())
+        .await
+        .expect("draft wav grant");
+    assert!(
+        registry
+            .revoke_temporary_draft_path(&draft_png_grant.canonical_path.to_string_lossy())
+            .expect("revoke single draft path")
+    );
+    let revoked_draft_req = Request::builder()
+        .method(Method::GET)
+        .uri(draft_png_grant.url())
+        .body(Vec::new())
+        .expect("revoked draft req");
+    assert_eq!(
+        registry
+            .handle_protocol_request(revoked_draft_req)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let intact_draft_req = Request::builder()
+        .method(Method::HEAD)
+        .uri(draft_wav_grant.url())
+        .body(Vec::new())
+        .expect("intact draft req");
+    assert_eq!(
+        registry
+            .handle_protocol_request(intact_draft_req)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    // 1. Create active project, import both external files, assign them to Rank 1 & Rank 2
+    let created = service
+        .create_project(CreateProjectInput {
+            name: "Asset Removal QA".to_string(),
+            folder_slug: Some("asset-removal-qa".to_string()),
+            width: None,
+            height: None,
+            fps_num: None,
+            fps_den: None,
+            background_color: None,
+        })
+        .await
+        .expect("create project");
+    registry
+        .sync_project_assets(&created.config.id, &[], LocalImportPolicy::default())
+        .await
+        .expect("activate project in registry");
+
+    let active_db = service
+        .db_manager()
+        .active_project()
+        .await
+        .expect("active project db");
+    let imported = import_local_media_paths_to_project(
+        &active_db,
+        vec![external_png.clone(), external_wav.clone()],
+        None,
+        LocalImportPolicy::default(),
+        &metadata_service,
+        None,
+    )
+    .await
+    .expect("import external fixtures");
+    assert_eq!(imported.imported.len(), 2);
+
+    let png_asset = imported.imported[0].asset.clone();
+    let wav_asset = imported.imported[1].asset.clone();
+    let slot1_id = created.ranking_clips[0].id.clone();
+    let slot2_id = created.ranking_clips[1].id.clone();
+
+    RankingService::assign_media_to_slot(&active_db, &slot1_id, Some(&png_asset.id))
+        .await
+        .expect("assign png to rank 1");
+    RankingService::assign_media_to_slot(&active_db, &slot2_id, Some(&wav_asset.id))
+        .await
+        .expect("assign wav to rank 2");
+
+    let png_grant = registry
+        .issue_project_asset_grant(&created.config.id, &png_asset, LocalImportPolicy::default())
+        .await
+        .expect("png grant");
+    let wav_grant = registry
+        .issue_project_asset_grant(&created.config.id, &wav_asset, LocalImportPolicy::default())
+        .await
+        .expect("wav grant");
+
+    // 2. Defense-in-depth: removing assigned asset with unassign_ranking_slots = false MUST fail with AssetInUse
+    let blocked = remove_project_media_asset(&active_db, &png_asset.id, false).await;
+    assert!(matches!(blocked, Err(AppError::AssetInUse(_))));
+
+    // 3. Confirmed individual removal unassigns Rank 1, deletes DB row, revokes grant, and NEVER deletes disk file
+    let single_outcome = remove_project_media_asset(&active_db, &png_asset.id, true)
+        .await
+        .expect("remove single assigned asset");
+    assert_eq!(single_outcome.removed_asset_ids, vec![png_asset.id.clone()]);
+    assert_eq!(single_outcome.affected_clip_ids, vec![slot1_id.clone()]);
+    assert_eq!(single_outcome.media_assets.len(), 1);
+    assert_eq!(single_outcome.ranking_clips[0].media_asset_id, None);
+    assert_eq!(single_outcome.ranking_clips[0].start_us, 0);
+    assert_eq!(single_outcome.ranking_clips[0].end_us, 0);
+    assert_eq!(
+        single_outcome.ranking_clips[1].media_asset_id.as_deref(),
+        Some(wav_asset.id.as_str())
+    );
+    assert!(
+        external_png.is_file(),
+        "external PNG on disk MUST remain untouched"
+    );
+
+    assert!(
+        registry
+            .revoke_project_asset(&created.config.id, &png_asset.id)
+            .expect("revoke removed asset grant")
+    );
+    let revoked_png_req = Request::builder()
+        .method(Method::GET)
+        .uri(png_grant.url())
+        .body(Vec::new())
+        .expect("revoked png req");
+    assert_eq!(
+        registry
+            .handle_protocol_request(revoked_png_req)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 4. Delete All removes remaining assets, unassigns Rank 2, revokes grants WITHOUT clearing active_project_id
+    let all_outcome = remove_all_project_media_assets(&active_db, true)
+        .await
+        .expect("remove all project media");
+    assert_eq!(all_outcome.removed_asset_ids, vec![wav_asset.id.clone()]);
+    assert_eq!(all_outcome.affected_clip_ids, vec![slot2_id.clone()]);
+    assert!(all_outcome.media_assets.is_empty());
+    assert_eq!(all_outcome.ranking_clips[1].media_asset_id, None);
+    assert!(
+        external_wav.is_file(),
+        "external WAV on disk MUST remain untouched"
+    );
+
+    registry
+        .revoke_project_grants_only(&created.config.id)
+        .expect("revoke grants keeping active project");
+    assert_eq!(
+        registry.active_project_id().as_deref(),
+        Some(created.config.id.as_str()),
+        "Delete All MUST keep active_project_id intact for subsequent imports"
+    );
+
+    let revoked_wav_req = Request::builder()
+        .method(Method::GET)
+        .uri(wav_grant.url())
+        .body(Vec::new())
+        .expect("revoked wav req");
+    assert_eq!(
+        registry
+            .handle_protocol_request(revoked_wav_req)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 5. Re-importing into the still-open project immediately works and issues a fresh valid grant
+    let reimported = import_local_media_paths_to_project(
+        &active_db,
+        vec![external_png.clone()],
+        None,
+        LocalImportPolicy::default(),
+        &metadata_service,
+        None,
+    )
+    .await
+    .expect("re-import into open project after Delete All");
+    let fresh_grant = registry
+        .issue_project_asset_grant(
+            &created.config.id,
+            &reimported.imported[0].asset,
+            LocalImportPolicy::default(),
+        )
+        .await
+        .expect("fresh grant succeeds because active_project_id remained active");
+    let fresh_req = Request::builder()
+        .method(Method::HEAD)
+        .uri(fresh_grant.url())
+        .body(Vec::new())
+        .expect("fresh req");
+    assert_eq!(
+        registry.handle_protocol_request(fresh_req).await.status(),
+        StatusCode::OK
+    );
+
+    // 6. Close and reopen project -> clean state with zero orphaned records
+    service.close_project().await.expect("close");
+    let reopened = service
+        .open_project(&created.config.id)
+        .await
+        .expect("reopen");
+    assert_eq!(reopened.media_assets.len(), 1);
+    assert_eq!(reopened.ranking_clips.len(), 2);
+    assert_eq!(reopened.ranking_clips[0].media_asset_id, None);
+    assert_eq!(reopened.ranking_clips[1].media_asset_id, None);
 
     service.db_manager().shutdown().await.expect("shutdown");
 }

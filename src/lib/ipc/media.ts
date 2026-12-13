@@ -16,6 +16,14 @@ import {
   type PickLocalMediaResult,
   type ValidatedLocalMedia,
 } from "../schemas/media";
+import {
+  RemoveAllProjectMediaInputSchema,
+  RemoveProjectMediaAssetInputSchema,
+  RemoveProjectMediaOutcomeSchema,
+  type RemoveAllProjectMediaInput,
+  type RemoveProjectMediaAssetInput,
+  type RemoveProjectMediaOutcome,
+} from "../schemas/ranking";
 import { IpcError, invokeValidated } from "./client";
 
 /**
@@ -131,5 +139,55 @@ export async function relinkMediaAsset(assetId: string): Promise<MediaAsset | nu
     "relink_media_asset",
     { input: { asset_id: trimmedId } },
     MediaAssetSchema.nullable(),
+  );
+}
+
+/**
+ * Safely removes a single Project Media asset metadata record from `project.db` (optionally
+ * unassigning affected ranking slots atomically) and revokes its playback grant.
+ * Never deletes the user's original external media file on disk.
+ */
+export async function removeProjectMediaAsset(
+  input: RemoveProjectMediaAssetInput,
+): Promise<RemoveProjectMediaOutcome> {
+  const parsed = RemoveProjectMediaAssetInputSchema.safeParse(input);
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0];
+    throw new IpcError(
+      "VALIDATION_ERROR",
+      firstIssue?.message ?? "Invalid remove media asset request.",
+      false,
+    );
+  }
+
+  return invokeValidated(
+    "remove_project_media_asset",
+    { input: parsed.data },
+    RemoveProjectMediaOutcomeSchema,
+  );
+}
+
+/**
+ * Safely removes all Project Media asset metadata records from `project.db` in one atomic
+ * transaction and revokes their playback grants while keeping the active project open.
+ * Never deletes the user's original external media files on disk.
+ */
+export async function removeAllProjectMediaAssets(
+  input?: RemoveAllProjectMediaInput,
+): Promise<RemoveProjectMediaOutcome> {
+  const parsed = RemoveAllProjectMediaInputSchema.safeParse(input ?? {});
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0];
+    throw new IpcError(
+      "VALIDATION_ERROR",
+      firstIssue?.message ?? "Invalid remove all media assets request.",
+      false,
+    );
+  }
+
+  return invokeValidated(
+    "remove_all_project_media_assets",
+    { input: parsed.data },
+    RemoveProjectMediaOutcomeSchema,
   );
 }

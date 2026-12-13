@@ -31,6 +31,7 @@ import { RankingClipCard } from "../../../src/features/video-ranking/RankingClip
 import type { MediaAsset } from "../../../src/lib/schemas/media";
 import { DEFAULT_RANKING_CLIP_PROPERTIES, type RankingClip } from "../../../src/lib/schemas/ranking";
 import {
+  clampPersistedTrimToSourceUs,
   formatSecondsInputUs,
   parseDecimalSecondsToUs,
   resolveAndValidateTrimBoundsUs,
@@ -234,7 +235,7 @@ describe("Part 1: Integer-Microsecond Trim Time Parsing & End-at Validation", ()
       ).toBe(false);
     });
 
-    it("preserves exact fractional endUs in live preview resolution when untouched", () => {
+    it("preserves exact fractional endUs in live preview resolution when untouched and clamps invalid overflow", () => {
       expect(
         resolveLiveTrimUs({
           startText: "0.0",
@@ -246,6 +247,29 @@ describe("Part 1: Integer-Microsecond Trim Time Parsing & End-at Validation", ()
           sourceDurationUs: 12_766_667,
         }),
       ).toEqual({ startUs: 0, endUs: 12_766_667 });
+
+      // Never leaks 17_600_000 µs to live preview/timeline when user types 17.6 on a 12.8s clip
+      expect(
+        resolveLiveTrimUs({
+          startText: "0.0",
+          endText: "17.6",
+          originalStartUs: 0,
+          originalEndUs: 12_766_667,
+          startEdited: false,
+          endEdited: true,
+          sourceDurationUs: 12_766_667,
+        }),
+      ).toEqual({ startUs: 0, endUs: 12_766_667 });
+
+      // Clamps legacy invalid persisted trim values cleanly in integer microseconds
+      expect(clampPersistedTrimToSourceUs(0, 17_600_000, 12_766_667)).toEqual({
+        startUs: 0,
+        endUs: 12_766_667,
+      });
+      expect(clampPersistedTrimToSourceUs(15_000_000, 17_600_000, 12_766_667)).toEqual({
+        startUs: 12_766_667,
+        endUs: 12_766_667,
+      });
     });
   });
 
@@ -348,13 +372,113 @@ describe("Part 1: Integer-Microsecond Trim Time Parsing & End-at Validation", ()
       });
       expect(useDraftRankingStore.getState().clips[0]?.end_us).toBe(fractionalDurationUs);
 
-      // 3. Entering genuinely exceeding value 12.9 shows validation error and does not overwrite persisted end_us
+      // 3. Entering genuinely exceeding value 12.9 shows validation error, reverts input (never leaves invalid value stuck), and does not overwrite persisted end_us
       fireEvent.change(endInput, { target: { value: "12.9" } });
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "End time cannot exceed source media duration (12.8s).",
+      );
       fireEvent.blur(endInput);
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "End time cannot exceed source media duration (12.8s).",
       );
+      expect(endInput.value).toBe("12.8");
       expect(useDraftRankingStore.getState().clips[0]?.end_us).toBe(fractionalDurationUs);
+    });
+
+    it("exposes authoritative max on Start/End inputs, rejects 17.6s on a 12.8s clip, blocks invalid draft store writes, and sanitizes existing invalid saved clips", async () => {
+      const fractionalDurationUs = 12_766_667;
+      const asset: MediaAsset = {
+        id: "asset-12-8",
+        kind: "video",
+        display_name: "clip-12-8.mp4",
+        storage_mode: "external",
+        source_type: "local_file",
+        source_url: null,
+        source_provider: null,
+        file_path: "/Users/test/Videos/clip-12-8.mp4",
+        file_size_bytes: 5_000_000,
+        content_hash: "e".repeat(64),
+        duration_us: fractionalDurationUs,
+        width: 1080,
+        height: 1920,
+        fps_num: 30,
+        fps_den: 1,
+        has_audio: true,
+        codec_name: "h264",
+        thumbnail_path: null,
+        waveform_path: null,
+        proxy_path: null,
+        is_missing: false,
+        imported_at: "2026-12-13T00:00:00Z",
+      };
+
+      // Simulate an existing saved clip whose end_us was previously stored as invalid 17.6s
+      const legacyInvalidClip: RankingClip = {
+        id: "temp-slot-legacy",
+        ranking_config_id: "temp-draft-ranking-config",
+        rank_number: 1,
+        playback_order: 0,
+        media_asset_id: asset.id,
+        start_us: 0,
+        end_us: 17_600_000,
+        volume: 1.0,
+        title_text: "",
+        properties_json: JSON.stringify(DEFAULT_RANKING_CLIP_PROPERTIES),
+        created_at: "2026-12-13T00:00:00Z",
+        updated_at: "2026-12-13T00:00:00Z",
+      };
+
+      useDraftRankingStore.setState({
+        mediaAssets: [asset],
+        clips: [legacyInvalidClip],
+      });
+
+      // Draft store directly rejects writes exceeding source duration
+      const rejectedUpdate = useDraftRankingStore.getState().updateSlot({
+        clip_id: legacyInvalidClip.id,
+        start_us: 0,
+        end_us: 17_600_000,
+      });
+      expect(rejectedUpdate).toBeNull();
+
+      render(
+        <RankingClipCard
+          rankNumber={1}
+          defaultExpanded={true}
+          isSelected={true}
+          isTemporarySession={true}
+          clip={legacyInvalidClip}
+          assignedAsset={asset}
+          projectAssets={[asset]}
+        />,
+      );
+
+      const startInput = screen.getByLabelText("Video Rank 1 Start at seconds") as HTMLInputElement;
+      const endInput = screen.getByLabelText("Video Rank 1 End at seconds") as HTMLInputElement;
+
+      // 1. Both inputs expose the authoritative max duration ("12.8")
+      expect(startInput.max).toBe("12.8");
+      expect(endInput.max).toBe("12.8");
+
+      // 2. Existing invalid saved 17.6s clip hydrates clamped to "12.8" (never shows 17.6)
+      expect(endInput.value).toBe("12.8");
+
+      // 3. Typing or pasting "17.6" shows immediate error and snaps back to "12.8" on Enter/blur
+      fireEvent.change(endInput, { target: { value: "17.6" } });
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "End time cannot exceed source media duration (12.8s).",
+      );
+      fireEvent.keyDown(endInput, { key: "Enter" });
+      expect(endInput.value).toBe("12.8");
+
+      // 4. Playback pauses cleanly at authoritative 12.766667s boundary
+      const videoEl = (await screen.findByLabelText("Video Rank 1 video player")) as HTMLVideoElement;
+      const pauseSpy = vi.spyOn(videoEl, "pause");
+      Object.defineProperty(videoEl, "paused", { configurable: true, value: false });
+      videoEl.currentTime = 12.8;
+      fireEvent.timeUpdate(videoEl);
+      expect(pauseSpy).toHaveBeenCalled();
+      expect(videoEl.currentTime).toBeCloseTo(12.766667, 5);
     });
   });
 });

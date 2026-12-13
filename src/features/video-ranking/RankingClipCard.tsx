@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Trash2,
   Volume2,
+  VolumeX,
 } from "lucide-react";
 import { Badge } from "../../components/ui/Badge";
 import { SliderBar } from "../../components/ui/SliderBar";
@@ -20,6 +21,7 @@ import {
   type RankingClipProperties,
 } from "../../lib/schemas/ranking";
 import {
+  clampPersistedTrimToSourceUs,
   clampSeekTargetToTrimRangeUs,
   computeEffectiveTrimRangeUs,
   formatSecondsInputUs,
@@ -57,7 +59,10 @@ interface SlotDraftState {
   properties: RankingClipProperties;
 }
 
-function draftFromClip(clip: RankingClip | null): SlotDraftState {
+function draftFromClip(
+  clip: RankingClip | null,
+  sourceDurationLimitUs: number | null = null,
+): SlotDraftState {
   if (!clip) {
     return {
       startSecText: "0.0",
@@ -71,14 +76,20 @@ function draftFromClip(clip: RankingClip | null): SlotDraftState {
       properties: DEFAULT_RANKING_CLIP_PROPERTIES,
     };
   }
+  const safeTrim = clampPersistedTrimToSourceUs(
+    clip.start_us,
+    clip.end_us,
+    sourceDurationLimitUs,
+  );
+  const clampedVolumePercent = Math.max(0, Math.min(100, Math.round(clip.volume * 100)));
   return {
-    startSecText: formatSecondsInputUs(clip.start_us),
-    endSecText: formatSecondsInputUs(clip.end_us),
+    startSecText: formatSecondsInputUs(safeTrim.startUs),
+    endSecText: formatSecondsInputUs(safeTrim.endUs),
     startEdited: false,
     endEdited: false,
-    originalStartUs: clip.start_us,
-    originalEndUs: clip.end_us,
-    volumePercent: Math.round(clip.volume * 100),
+    originalStartUs: safeTrim.startUs,
+    originalEndUs: safeTrim.endUs,
+    volumePercent: clampedVolumePercent,
     titleText: clip.title_text,
     properties: parseRankingClipProperties(clip.properties_json),
   };
@@ -136,9 +147,21 @@ export function RankingClipCard({
 
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [tempSelectedMedia, setTempSelectedMedia] = useState<ClipSelectedMedia | null>(null);
-  const [draft, setDraft] = useState<SlotDraftState>(() => draftFromClip(clip));
+  const [detectedDurationUs, setDetectedDurationUs] = useState<number | null>(null);
+  const sourceDurationLimitUs =
+    assignedAsset && assignedAsset.kind !== "image"
+      ? (assignedAsset.duration_us ?? detectedDurationUs)
+      : null;
+
+  const [draft, setDraft] = useState<SlotDraftState>(() =>
+    draftFromClip(clip, sourceDurationLimitUs),
+  );
   const [trimValidationError, setTrimValidationError] = useState<string | null>(null);
   const [playheadUs, setPlayheadUs] = useState<number>(0);
+
+  useEffect(() => {
+    setDetectedDurationUs(null);
+  }, [assignedAsset?.id]);
 
   const seekHandlerRef = useRef<((targetUs: number) => void) | null>(null);
   const timelineTrackRef = useRef<HTMLDivElement | null>(null);
@@ -160,16 +183,21 @@ export function RankingClipCard({
   }, [stopTimelineScrub]);
 
   const isDirtyRef = useRef(false);
+  const commitSeqRef = useRef(0);
+  const lastNonZeroVolumeRef = useRef<number>(draft.volumePercent > 0 ? draft.volumePercent : 100);
   const lastSlotMediaKeyRef = useRef<string>(
     clip ? `${clip.id}:${clip.media_asset_id ?? ""}` : "no-clip",
   );
   const draftRef = useRef<SlotDraftState>(draft);
   draftRef.current = draft;
+  if (draft.volumePercent > 0) {
+    lastNonZeroVolumeRef.current = draft.volumePercent;
+  }
 
-  // Hydrate slot draft whenever switching clips/media or receiving a persisted SQLite update
-  // while no newer local edit is in progress.
+  // Hydrate slot draft whenever switching clips/media, receiving a persisted SQLite update,
+  // or learning an authoritative source duration limit while no newer local edit is in progress.
   const clipSyncKey = clip
-    ? `${clip.id}:${clip.updated_at}:${clip.media_asset_id ?? ""}:${clip.start_us}:${clip.end_us}:${clip.volume}:${clip.title_text}:${clip.properties_json}`
+    ? `${clip.id}:${clip.updated_at}:${clip.media_asset_id ?? ""}:${clip.start_us}:${clip.end_us}:${clip.volume}:${clip.title_text}:${clip.properties_json}:${sourceDurationLimitUs ?? "none"}`
     : "no-clip";
   const slotMediaKey = clip ? `${clip.id}:${clip.media_asset_id ?? ""}` : "no-clip";
   useEffect(() => {
@@ -178,7 +206,7 @@ export function RankingClipCard({
     if (!mediaOrSlotChanged && isDirtyRef.current) {
       return;
     }
-    setDraft(draftFromClip(clip));
+    setDraft(draftFromClip(clip, sourceDurationLimitUs));
     setTrimValidationError(null);
     isDirtyRef.current = false;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -186,10 +214,21 @@ export function RankingClipCard({
 
   const isPersisted = clip !== null;
 
-  const sourceDurationLimitUs =
-    assignedAsset && assignedAsset.kind !== "image" && assignedAsset.duration_us !== null
-      ? assignedAsset.duration_us
-      : null;
+  const validateLiveDraftInputs = useCallback(
+    (nextDraft: SlotDraftState) => {
+      const check = resolveAndValidateTrimBoundsUs({
+        startText: nextDraft.startSecText,
+        endText: nextDraft.endSecText,
+        originalStartUs: nextDraft.originalStartUs,
+        originalEndUs: nextDraft.originalEndUs,
+        startEdited: nextDraft.startEdited,
+        endEdited: nextDraft.endEdited,
+        sourceDurationUs: sourceDurationLimitUs,
+      });
+      setTrimValidationError(check.ok ? null : check.error);
+    },
+    [sourceDurationLimitUs],
+  );
 
   const commitSlotState = useCallback(
     async (override?: Partial<SlotDraftState>) => {
@@ -208,6 +247,24 @@ export function RankingClipCard({
       });
 
       if (!resolvedTrim.ok) {
+        // Surface the clear validation error AND revert the input text to the last
+        // valid clamped integer-microsecond bounds so invalid values (e.g. 17.6s on a 12.8s clip)
+        // never remain stuck in the input or reach persistence.
+        const safeFallback = clampPersistedTrimToSourceUs(
+          next.originalStartUs,
+          next.originalEndUs,
+          sourceDurationLimitUs,
+        );
+        isDirtyRef.current = false;
+        setDraft((prev) => ({
+          ...prev,
+          startSecText: formatSecondsInputUs(safeFallback.startUs),
+          endSecText: formatSecondsInputUs(safeFallback.endUs),
+          startEdited: false,
+          endEdited: false,
+          originalStartUs: safeFallback.startUs,
+          originalEndUs: safeFallback.endUs,
+        }));
         setTrimValidationError(resolvedTrim.error);
         return;
       }
@@ -237,30 +294,77 @@ export function RankingClipCard({
         },
       };
 
-      isDirtyRef.current = false;
-      setDraft((prev) => ({
-        ...prev,
-        startEdited: false,
-        endEdited: false,
-        originalStartUs: resolvedTrim.startUs,
-        originalEndUs: resolvedTrim.endUs,
-      }));
-
+      const clampedVolumePercent = Math.max(0, Math.min(100, Math.round(next.volumePercent)));
       const updatePayload = {
         clip_id: clip.id,
         start_us: resolvedTrim.startUs,
         end_us: resolvedTrim.endUs,
-        volume: Math.max(0, Math.min(2, Number((next.volumePercent / 100).toFixed(2)))),
+        volume: Math.max(0, Math.min(1, Number((clampedVolumePercent / 100).toFixed(2)))),
         title_text: next.titleText,
         properties: sanitizedProps,
       };
 
+      const commitSeq = ++commitSeqRef.current;
+      isDirtyRef.current = false;
+
       if (isTemporarySession) {
-        updateDraftSlot(updatePayload);
+        const updatedDraft = updateDraftSlot(updatePayload);
+        if (!updatedDraft) {
+          const safeFallback = clampPersistedTrimToSourceUs(
+            clip.start_us,
+            clip.end_us,
+            sourceDurationLimitUs,
+          );
+          setDraft((prev) => ({
+            ...prev,
+            startSecText: formatSecondsInputUs(safeFallback.startUs),
+            endSecText: formatSecondsInputUs(safeFallback.endUs),
+            startEdited: false,
+            endEdited: false,
+            originalStartUs: safeFallback.startUs,
+            originalEndUs: safeFallback.endUs,
+          }));
+          setTrimValidationError("Unable to apply trim bounds outside source media duration.");
+          return;
+        }
+        setDraft((prev) => ({
+          ...prev,
+          startSecText: formatSecondsInputUs(resolvedTrim.startUs),
+          endSecText: formatSecondsInputUs(resolvedTrim.endUs),
+          startEdited: false,
+          endEdited: false,
+          originalStartUs: resolvedTrim.startUs,
+          originalEndUs: resolvedTrim.endUs,
+        }));
         return;
       }
 
-      await updateRankingSlot(updatePayload, { silentNotice: true });
+      const savedClip = await updateRankingSlot(updatePayload, { silentNotice: true });
+      if (commitSeqRef.current !== commitSeq) {
+        return;
+      }
+      if (!savedClip) {
+        const latestError = useProjectStore.getState().error;
+        if (!isDirtyRef.current) {
+          setDraft(draftFromClip(clip, sourceDurationLimitUs));
+        }
+        if (latestError) {
+          setTrimValidationError(latestError.message);
+        }
+        return;
+      }
+
+      if (!isDirtyRef.current) {
+        setDraft((prev) => ({
+          ...prev,
+          startSecText: formatSecondsInputUs(savedClip.start_us),
+          endSecText: formatSecondsInputUs(savedClip.end_us),
+          startEdited: false,
+          endEdited: false,
+          originalStartUs: savedClip.start_us,
+          originalEndUs: savedClip.end_us,
+        }));
+      }
     },
     [clip, isTemporarySession, sourceDurationLimitUs, updateDraftSlot, updateRankingSlot],
   );
@@ -321,6 +425,52 @@ export function RankingClipCard({
     : tempSelectedMedia?.duration_us !== null && tempSelectedMedia?.duration_us !== undefined
       ? formatDurationSecondsUs(tempSelectedMedia.duration_us)
       : "0.0s";
+
+  const isSlotMuted = isPersisted && (draft.properties.is_muted || draft.volumePercent === 0);
+  const displayedVolumePercent = isPersisted ? (isSlotMuted ? 0 : draft.volumePercent) : 100;
+
+  const handleToggleSlotMute = useCallback(() => {
+    if (!isPersisted) {
+      return;
+    }
+    const current = draftRef.current;
+    const currentlyMuted = current.properties.is_muted || current.volumePercent === 0;
+    if (currentlyMuted) {
+      const restoredPercent =
+        current.volumePercent > 0
+          ? Math.min(100, current.volumePercent)
+          : lastNonZeroVolumeRef.current > 0
+            ? Math.min(100, lastNonZeroVolumeRef.current)
+            : 100;
+      lastNonZeroVolumeRef.current = restoredPercent;
+      const nextProps: RankingClipProperties = {
+        ...current.properties,
+        is_muted: false,
+      };
+      isDirtyRef.current = true;
+      setDraft((prev) => ({
+        ...prev,
+        volumePercent: restoredPercent,
+        properties: nextProps,
+      }));
+      void commitSlotState({ volumePercent: restoredPercent, properties: nextProps });
+      return;
+    }
+
+    if (current.volumePercent > 0) {
+      lastNonZeroVolumeRef.current = Math.min(100, current.volumePercent);
+    }
+    const nextProps: RankingClipProperties = {
+      ...current.properties,
+      is_muted: true,
+    };
+    isDirtyRef.current = true;
+    setDraft((prev) => ({
+      ...prev,
+      properties: nextProps,
+    }));
+    void commitSlotState({ properties: nextProps });
+  }, [commitSlotState, isPersisted]);
 
   const headerControlsDisabled = !isPersisted || isGlobalMutating || isSlotBusy;
 
@@ -512,9 +662,12 @@ export function RankingClipCard({
             fallbackSelectedMedia={!isPersisted ? tempSelectedMedia : null}
             startUs={parsedStartUs}
             endUs={parsedEndUs}
-            volumePercent={isPersisted ? draft.volumePercent : 100}
+            volumePercent={displayedVolumePercent}
+            isMuted={isSlotMuted}
+            onToggleMute={handleToggleSlotMute}
             {...(onSelect ? { onSelectSlot: onSelect } : {})}
             onPlayheadChange={setPlayheadUs}
+            onSourceDurationDetected={setDetectedDurationUs}
             seekHandlerRef={seekHandlerRef}
           />
 
@@ -538,16 +691,23 @@ export function RankingClipCard({
                       id={`rank-${rankNumber}-start`}
                       type="number"
                       min={0}
+                      max={
+                        sourceDurationLimitUs !== null
+                          ? formatSecondsInputUs(sourceDurationLimitUs)
+                          : undefined
+                      }
                       step={0.1}
                       aria-label={`Video Rank ${rankNumber} Start at seconds`}
                       value={draft.startSecText}
                       onChange={(event) => {
                         isDirtyRef.current = true;
-                        setDraft((prev) => ({
-                          ...prev,
+                        const nextDraft: SlotDraftState = {
+                          ...draftRef.current,
                           startSecText: event.target.value,
                           startEdited: true,
-                        }));
+                        };
+                        setDraft(nextDraft);
+                        validateLiveDraftInputs(nextDraft);
                       }}
                       onBlur={() => void commitSlotState()}
                       onKeyDown={(event) => {
@@ -583,16 +743,23 @@ export function RankingClipCard({
                       id={`rank-${rankNumber}-end`}
                       type="number"
                       min={0}
+                      max={
+                        sourceDurationLimitUs !== null
+                          ? formatSecondsInputUs(sourceDurationLimitUs)
+                          : undefined
+                      }
                       step={0.1}
                       aria-label={`Video Rank ${rankNumber} End at seconds`}
                       value={draft.endSecText}
                       onChange={(event) => {
                         isDirtyRef.current = true;
-                        setDraft((prev) => ({
-                          ...prev,
+                        const nextDraft: SlotDraftState = {
+                          ...draftRef.current,
                           endSecText: event.target.value,
                           endEdited: true,
-                        }));
+                        };
+                        setDraft(nextDraft);
+                        validateLiveDraftInputs(nextDraft);
                       }}
                       onBlur={() => void commitSlotState()}
                       onKeyDown={(event) => {
@@ -612,29 +779,83 @@ export function RankingClipCard({
               </div>
             </div>
 
-            <div className="flex min-w-[215px] items-center gap-2.5 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 text-[11px]">
-              <Volume2
-                className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
-                strokeWidth={1.65}
-                aria-hidden="true"
-              />
+            <div className="flex min-w-[215px] items-center gap-2 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-[11px]">
+              <button
+                type="button"
+                disabled={!isPersisted}
+                aria-label={
+                  isSlotMuted
+                    ? `Unmute Video Rank ${rankNumber} volume`
+                    : `Mute Video Rank ${rankNumber} volume`
+                }
+                aria-pressed={isSlotMuted}
+                title={isSlotMuted ? "Unmute clip audio" : "Mute clip audio"}
+                onClick={handleToggleSlotMute}
+                className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {isSlotMuted ? (
+                  <VolumeX
+                    className="h-3.5 w-3.5 text-[var(--status-danger)]"
+                    strokeWidth={1.7}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Volume2 className="h-3.5 w-3.5" strokeWidth={1.65} aria-hidden="true" />
+                )}
+              </button>
               <span className="shrink-0 text-[var(--text-secondary)]">Volume</span>
               <div className="w-24">
                 {isPersisted ? (
                   <SliderBar
                     ariaLabel={`Video Rank ${rankNumber} volume`}
                     min={0}
-                    max={200}
-                    step={5}
-                    value={draft.volumePercent}
+                    max={100}
+                    step={1}
+                    value={displayedVolumePercent}
                     onChange={(val) => {
+                      const clamped = Math.max(0, Math.min(100, Math.round(val)));
                       isDirtyRef.current = true;
-                      setDraft((prev) => ({ ...prev, volumePercent: Math.round(val) }));
+                      if (clamped === 0) {
+                        setDraft((prev) => ({
+                          ...prev,
+                          volumePercent: 0,
+                          properties: { ...prev.properties, is_muted: true },
+                        }));
+                        return;
+                      }
+                      lastNonZeroVolumeRef.current = clamped;
+                      setDraft((prev) => ({
+                        ...prev,
+                        volumePercent: clamped,
+                        properties: { ...prev.properties, is_muted: false },
+                      }));
                     }}
                     onCommit={(val) => {
-                      const rounded = Math.round(val);
-                      setDraft((prev) => ({ ...prev, volumePercent: rounded }));
-                      void commitSlotState({ volumePercent: rounded });
+                      const clamped = Math.max(0, Math.min(100, Math.round(val)));
+                      if (clamped === 0) {
+                        const nextProps: RankingClipProperties = {
+                          ...draftRef.current.properties,
+                          is_muted: true,
+                        };
+                        setDraft((prev) => ({
+                          ...prev,
+                          volumePercent: 0,
+                          properties: nextProps,
+                        }));
+                        void commitSlotState({ volumePercent: 0, properties: nextProps });
+                        return;
+                      }
+                      lastNonZeroVolumeRef.current = clamped;
+                      const nextProps: RankingClipProperties = {
+                        ...draftRef.current.properties,
+                        is_muted: false,
+                      };
+                      setDraft((prev) => ({
+                        ...prev,
+                        volumePercent: clamped,
+                        properties: nextProps,
+                      }));
+                      void commitSlotState({ volumePercent: clamped, properties: nextProps });
                     }}
                   />
                 ) : (
@@ -642,7 +863,7 @@ export function RankingClipCard({
                 )}
               </div>
               <span className="font-mono-code w-9 text-right text-[10.5px] text-[var(--text-secondary)]">
-                {isPersisted ? `${draft.volumePercent}%` : "100%"}
+                {`${displayedVolumePercent}%`}
               </span>
             </div>
           </div>

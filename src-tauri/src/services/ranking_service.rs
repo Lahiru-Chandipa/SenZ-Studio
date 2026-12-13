@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::db::{ProjectDb, project_repo};
 use crate::domain::project::RankingClip;
 use crate::domain::ranking::{
-    RankingClipProperties, default_ranking_clip_properties_json, validate_gain,
+    RankingClipProperties, default_ranking_clip_properties_json, validate_clip_volume,
 };
 use crate::domain::time::{Microseconds, validate_non_negative_us};
 use crate::error::{AppError, AppResult};
@@ -242,7 +242,7 @@ impl RankingService {
             validate_non_negative_us("end_us", end)?;
         }
         if let Some(vol) = input.volume {
-            validate_gain("volume", vol)?;
+            validate_clip_volume("volume", vol)?;
         }
         if let Some(ref title) = input.title_text {
             if title.chars().count() > MAX_CLIP_TITLE_LEN {

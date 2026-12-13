@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import { isTauriRuntime } from "../lib/ipc/client";
-import { revokeTemporaryPlaybackGrants } from "../lib/ipc/playback";
+import {
+  revokeTemporaryPlaybackGrantForPath,
+  revokeTemporaryPlaybackGrants,
+} from "../lib/ipc/playback";
+import { usePlaybackStore } from "./playbackStore";
 import type { MediaAsset, ValidatedLocalMedia } from "../lib/schemas/media";
 import type {
   CreateProjectFromDraftInput,
@@ -102,6 +106,10 @@ export interface DraftRankingState {
     asset: MediaAsset;
     deduplicated: boolean;
   };
+  /** Removes a single asset from the temporary draft, clears any affected slot assignments, and revokes its temporary grant. */
+  removeMediaAsset: (assetId: string) => { removed: boolean; affectedClipIds: string[] };
+  /** Removes all assets from the temporary draft, clears all slot assignments, and revokes all temporary grants. */
+  removeAllMediaAssets: () => { removedCount: number; affectedClipIds: string[] };
   addSlot: () => RankingClip[];
   assignMediaToSlot: (clipId: string, mediaAssetId: string | null) => RankingClip | null;
   updateSlot: (input: UpdateRankingClipInput) => RankingClip | null;
@@ -142,6 +150,95 @@ export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
       mediaAssets: [created, ...state.mediaAssets],
     }));
     return { asset: created, deduplicated: false };
+  },
+
+  removeMediaAsset: (assetId) => {
+    const state = get();
+    const target = state.mediaAssets.find((asset) => asset.id === assetId);
+    if (!target) {
+      return { removed: false, affectedClipIds: [] };
+    }
+
+    const now = new Date().toISOString();
+    const affectedClipIds: string[] = [];
+    const nextClips = state.clips.map((clip) => {
+      if (clip.media_asset_id !== assetId) {
+        return clip;
+      }
+      affectedClipIds.push(clip.id);
+      return {
+        ...clip,
+        media_asset_id: null,
+        start_us: 0,
+        end_us: 0,
+        updated_at: now,
+      };
+    });
+
+    const nextAssets = state.mediaAssets.filter((asset) => asset.id !== assetId);
+    set({
+      mediaAssets: nextAssets,
+      clips: nextClips,
+    });
+
+    const playback = usePlaybackStore.getState();
+    for (const clipId of affectedClipIds) {
+      if (playback.activePlaybackClipId === clipId) {
+        playback.setActivePlaybackClip(null);
+      }
+      if (playback.pendingPlayRequest?.clipId === clipId) {
+        playback.clearPendingPlay(playback.pendingPlayRequest.requestId);
+      }
+    }
+
+    if (isTauriRuntime()) {
+      void revokeTemporaryPlaybackGrantForPath(target.file_path).catch(() => {
+        // Best-effort revocation for removed temporary draft asset.
+      });
+    }
+
+    return { removed: true, affectedClipIds };
+  },
+
+  removeAllMediaAssets: () => {
+    const state = get();
+    const removedCount = state.mediaAssets.length;
+    if (removedCount === 0) {
+      return { removedCount: 0, affectedClipIds: [] };
+    }
+
+    const now = new Date().toISOString();
+    const affectedClipIds: string[] = [];
+    const nextClips = state.clips.map((clip) => {
+      if (clip.media_asset_id === null) {
+        return clip;
+      }
+      affectedClipIds.push(clip.id);
+      return {
+        ...clip,
+        media_asset_id: null,
+        start_us: 0,
+        end_us: 0,
+        updated_at: now,
+      };
+    });
+
+    set({
+      mediaAssets: [],
+      clips: nextClips,
+    });
+
+    const playback = usePlaybackStore.getState();
+    playback.setActivePlaybackClip(null);
+    playback.clearPendingPlay();
+
+    if (isTauriRuntime()) {
+      void revokeTemporaryPlaybackGrants().catch(() => {
+        // Best-effort revocation when clearing temporary draft assets.
+      });
+    }
+
+    return { removedCount, affectedClipIds };
   },
 
   addSlot: () => {
@@ -209,11 +306,25 @@ export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
       return null;
     }
 
+    if (target.media_asset_id) {
+      const assigned = state.mediaAssets.find((item) => item.id === target.media_asset_id);
+      if (assigned && assigned.kind !== "image" && assigned.duration_us !== null) {
+        if (nextStart > assigned.duration_us || nextEnd > assigned.duration_us) {
+          return null;
+        }
+      }
+    }
+
+    const nextVolume = input.volume ?? target.volume;
+    if (!Number.isFinite(nextVolume) || nextVolume < 0 || nextVolume > 1) {
+      return null;
+    }
+
     const updated: RankingClip = {
       ...target,
       start_us: nextStart,
       end_us: nextEnd,
-      volume: input.volume ?? target.volume,
+      volume: nextVolume,
       title_text: input.title_text ?? target.title_text,
       properties_json: input.properties
         ? JSON.stringify(input.properties)

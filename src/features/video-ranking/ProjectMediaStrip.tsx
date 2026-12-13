@@ -9,9 +9,11 @@ import {
   Link2,
   Loader2,
   Music,
+  Trash2,
 } from "lucide-react";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
+import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { formatMediaAssetSummary, type MediaAsset } from "../../lib/schemas/media";
 import type { RankingClip } from "../../lib/schemas/ranking";
 import { useDraftRankingStore } from "../../stores/draftRankingStore";
@@ -52,6 +54,15 @@ function AssetKindIcon({ kind }: { kind: MediaAsset["kind"] }) {
   );
 }
 
+type PendingDeleteAction =
+  | { kind: "single"; asset: MediaAsset }
+  | { kind: "all" }
+  | null;
+
+function formatRankList(rankNumbers: readonly number[]): string {
+  return rankNumbers.map((n) => `Video Rank ${n}`).join(", ");
+}
+
 export function ProjectMediaStrip({
   projectName,
   isTemporarySession = false,
@@ -59,10 +70,18 @@ export function ProjectMediaStrip({
   rankingClips = [],
 }: ProjectMediaStripProps) {
   const isImportingMedia = useProjectStore((s) => s.isImportingMedia);
+  const isMutating = useProjectStore((s) => s.isMutating);
   const importLocalMedia = useProjectStore((s) => s.importLocalMedia);
   const relinkProjectMedia = useProjectStore((s) => s.relinkProjectMedia);
+  const removeProjectMediaAsset = useProjectStore((s) => s.removeProjectMediaAsset);
+  const removeAllProjectMediaAssets = useProjectStore((s) => s.removeAllProjectMediaAssets);
   const registerValidatedMedia = useDraftRankingStore((s) => s.registerValidatedMedia);
+  const removeDraftMediaAsset = useDraftRankingStore((s) => s.removeMediaAsset);
+  const removeAllDraftMediaAssets = useDraftRankingStore((s) => s.removeAllMediaAssets);
   const [relinkingId, setRelinkingId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const [isRemovingAll, setIsRemovingAll] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<PendingDeleteAction>(null);
 
   const missingCount = assets.filter((a) => a.is_missing).length;
   // Compact & collapsed by default when healthy; auto-expanded if missing media needs attention
@@ -75,14 +94,57 @@ export function ProjectMediaStrip({
   }, [missingCount]);
 
   const usageCountByAssetId = new Map<string, number>();
+  const rankNumbersByAssetId = new Map<string, number[]>();
+  const allAssignedRankNumbers: number[] = [];
   for (const clip of rankingClips) {
     if (clip.media_asset_id) {
       usageCountByAssetId.set(
         clip.media_asset_id,
         (usageCountByAssetId.get(clip.media_asset_id) ?? 0) + 1,
       );
+      const list = rankNumbersByAssetId.get(clip.media_asset_id) ?? [];
+      list.push(clip.rank_number);
+      rankNumbersByAssetId.set(clip.media_asset_id, list);
+      allAssignedRankNumbers.push(clip.rank_number);
     }
   }
+  allAssignedRankNumbers.sort((a, b) => a - b);
+
+  const controlsBusy = isImportingMedia || isMutating || isRemovingAll || removingId !== null;
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) {
+      return;
+    }
+
+    if (pendingDelete.kind === "single") {
+      const target = pendingDelete.asset;
+      setRemovingId(target.id);
+      try {
+        if (isTemporarySession) {
+          removeDraftMediaAsset(target.id);
+        } else {
+          await removeProjectMediaAsset(target.id, true);
+        }
+      } finally {
+        setRemovingId(null);
+        setPendingDelete(null);
+      }
+      return;
+    }
+
+    setIsRemovingAll(true);
+    try {
+      if (isTemporarySession) {
+        removeAllDraftMediaAssets();
+      } else {
+        await removeAllProjectMediaAssets(true);
+      }
+    } finally {
+      setIsRemovingAll(false);
+      setPendingDelete(null);
+    }
+  };
 
   const handleImportMedia = async () => {
     const outcome = await importLocalMedia({
@@ -151,21 +213,45 @@ export function ProjectMediaStrip({
           ) : null}
         </button>
 
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={isImportingMedia}
-          onClick={() => void handleImportMedia()}
-          leadingIcon={
-            isImportingMedia ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.7} />
-            ) : (
-              <FolderPlus className="h-3.5 w-3.5" strokeWidth={1.7} />
-            )
-          }
-        >
-          {isImportingMedia ? "Importing..." : "Import Media"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={controlsBusy}
+            onClick={() => void handleImportMedia()}
+            leadingIcon={
+              isImportingMedia ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.7} />
+              ) : (
+                <FolderPlus className="h-3.5 w-3.5" strokeWidth={1.7} />
+              )
+            }
+          >
+            {isImportingMedia ? "Importing..." : "Import Media"}
+          </Button>
+
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={controlsBusy || assets.length === 0}
+            aria-label="Delete all Project Media assets"
+            title={
+              assets.length === 0
+                ? "No Project Media assets to remove"
+                : "Remove all assets from Project Media (original files on disk are kept)"
+            }
+            onClick={() => setPendingDelete({ kind: "all" })}
+            leadingIcon={
+              isRemovingAll ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.7} />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" strokeWidth={1.7} />
+              )
+            }
+          >
+            {isRemovingAll ? "Removing..." : "Delete All"}
+          </Button>
+        </div>
       </div>
 
       {expanded ? (
@@ -235,28 +321,89 @@ export function ProjectMediaStrip({
                     </div>
                   </div>
 
-                  {!isTemporarySession && asset.is_missing ? (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={isRelinking}
-                      onClick={() => void handleRelink(asset)}
-                      leadingIcon={
-                        isRelinking ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.7} />
-                        ) : (
-                          <Link2 className="h-3.5 w-3.5" strokeWidth={1.7} />
-                        )
-                      }
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {!isTemporarySession && asset.is_missing ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={isRelinking || controlsBusy}
+                        onClick={() => void handleRelink(asset)}
+                        leadingIcon={
+                          isRelinking ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.7} />
+                          ) : (
+                            <Link2 className="h-3.5 w-3.5" strokeWidth={1.7} />
+                          )
+                        }
+                      >
+                        {isRelinking ? "Verifying..." : "Relink"}
+                      </Button>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      disabled={controlsBusy}
+                      aria-label={`Remove ${asset.display_name} from Project Media`}
+                      title="Remove from Project Media (keeps original file on your Mac)"
+                      onClick={() => setPendingDelete({ kind: "single", asset })}
+                      className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] border border-transparent text-[var(--text-muted)] transition-colors hover:border-[var(--status-danger)]/35 hover:bg-[var(--status-danger)]/10 hover:text-[var(--status-danger)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-45"
                     >
-                      {isRelinking ? "Verifying..." : "Relink"}
-                    </Button>
-                  ) : null}
+                      {removingId === asset.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.7} aria-hidden="true" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.65} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
                 </li>
               );
             })}
           </ul>
         )
+      ) : null}
+
+      {pendingDelete ? (
+        <ConfirmDialog
+          open={true}
+          busy={removingId !== null || isRemovingAll}
+          title={
+            pendingDelete.kind === "single"
+              ? `Remove "${pendingDelete.asset.display_name}"?`
+              : `Remove all ${assets.length} Project Media ${assets.length === 1 ? "asset" : "assets"}?`
+          }
+          description={
+            pendingDelete.kind === "single"
+              ? `This removes "${pendingDelete.asset.display_name}" from ${isTemporarySession ? "this temporary draft's" : "this project's"} media library.`
+              : `This removes every asset from ${isTemporarySession ? "this temporary draft's" : "this project's"} media library.`
+          }
+          impactNote={(() => {
+            if (pendingDelete.kind === "single") {
+              const ranks = [...(rankNumbersByAssetId.get(pendingDelete.asset.id) ?? [])].sort(
+                (a, b) => a - b,
+              );
+              if (ranks.length === 0) {
+                return null;
+              }
+              return `Currently assigned to ${formatRankList(ranks)}. Confirming will clear ${ranks.length === 1 ? "that slot's" : "those slots'"} media assignment and reset trim bounds to 0.0s–0.0s.`;
+            }
+            if (allAssignedRankNumbers.length === 0) {
+              return null;
+            }
+            return `${allAssignedRankNumbers.length} assigned ${allAssignedRankNumbers.length === 1 ? "slot" : "slots"} (${formatRankList(allAssignedRankNumbers)}) will be unassigned and have trim bounds reset to 0.0s–0.0s.`;
+          })()}
+          safetyNote="Original media files stored on your Mac will NOT be deleted or modified."
+          confirmLabel={
+            pendingDelete.kind === "single"
+              ? removingId !== null
+                ? "Removing..."
+                : "Remove Asset"
+              : isRemovingAll
+                ? "Removing All..."
+                : "Delete All Assets"
+          }
+          onConfirm={() => void handleConfirmDelete()}
+          onCancel={() => setPendingDelete(null)}
+        />
       ) : null}
     </section>
   );

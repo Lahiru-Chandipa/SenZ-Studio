@@ -157,7 +157,11 @@ describe("Ranking slot typed IPC wrappers and Zod contracts", () => {
     ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
 
     await expect(
-      updateRankingClip({ clip_id: "clip-1", volume: 2.5 }),
+      updateRankingClip({ clip_id: "clip-1", volume: 1.05 }),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+
+    await expect(
+      updateRankingClip({ clip_id: "clip-1", volume: 2.0 }),
     ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
 
     await expect(

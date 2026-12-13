@@ -267,7 +267,7 @@ describe("Milestone 3 Stage 2: Clip Monitor Controls", () => {
     await user.click(screen.getByRole("button", { name: "Unmute Video Rank 1" }));
     expect(videoEl.muted).toBe(false);
 
-    // Volume > 100% clamps native HTMLMediaElement.volume cleanly to 1.0 and displays honest preview cap chip
+    // Volume is strictly clamped natively to [0.0, 1.0] without overdrive chip
     rerender(
       <ClipMonitorPlayer
         rankNumber={1}
@@ -278,11 +278,11 @@ describe("Milestone 3 Stage 2: Clip Monitor Controls", () => {
         assignedAsset={VIDEO_ASSET_1}
         startUs={1_000_000}
         endUs={5_000_000}
-        volumePercent={160}
+        volumePercent={100}
       />,
     );
     expect(videoEl.volume).toBe(1);
-    expect(screen.getByText("100% max")).toBeInTheDocument();
+    expect(screen.queryByText("100% max")).not.toBeInTheDocument();
 
     // Unmount cleans up media element safely (pause + removeAttribute("src") + load)
     pauseSpy.mockClear();

@@ -104,6 +104,8 @@ pub struct RankingClipProperties {
     pub voiceover_volume: f64,
     #[serde(default = "default_sfx_gain")]
     pub sfx_gain: f64,
+    #[serde(default)]
+    pub is_muted: bool,
 }
 
 impl Default for RankingClipProperties {
@@ -116,6 +118,7 @@ impl Default for RankingClipProperties {
             animation_transition: ClipAnimationTransition::default(),
             voiceover_volume: default_voiceover_volume(),
             sfx_gain: default_sfx_gain(),
+            is_muted: false,
         }
     }
 }
@@ -198,7 +201,17 @@ impl RankingClipProperties {
 }
 
 pub fn default_ranking_clip_properties_json() -> String {
-    r##"{"schemaVersion":1,"position":{"top":0,"right":0,"left":0,"bottom":0},"number_appearance":{"label_override":null,"color":"#F59E0B","size_percent":100},"title_style":{"color":"#FFFFFF","font_size":28},"animation_transition":{"enter_animation":"none","transition_kind":"none"},"voiceover_volume":1.0,"sfx_gain":0.8}"##.to_string()
+    r##"{"schemaVersion":1,"position":{"top":0,"right":0,"left":0,"bottom":0},"number_appearance":{"label_override":null,"color":"#F59E0B","size_percent":100},"title_style":{"color":"#FFFFFF","font_size":28},"animation_transition":{"enter_animation":"none","transition_kind":"none"},"voiceover_volume":1.0,"sfx_gain":0.8,"is_muted":false}"##.to_string()
+}
+
+/// Validates ranking clip audio volume strictly within `[0.0, 1.0]` (`0%–100%`).
+pub fn validate_clip_volume(field: &str, value: f64) -> AppResult<f64> {
+    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+        return Err(AppError::Validation(format!(
+            "{field} must be a finite number between 0.0 and 1.0 (got {value})"
+        )));
+    }
+    Ok(value)
 }
 
 pub fn validate_gain(field: &str, value: f64) -> AppResult<f64> {

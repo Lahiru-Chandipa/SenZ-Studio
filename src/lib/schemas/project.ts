@@ -128,7 +128,7 @@ export const DraftRankingClipInputSchema = z
     temp_media_id: z.string().trim().min(1).nullable(),
     start_us: z.number().int().nonnegative(),
     end_us: z.number().int().nonnegative(),
-    volume: z.number().finite().min(0).max(2),
+    volume: z.number().finite().min(0).max(1),
     title_text: z.string().max(200),
     properties: RankingClipPropertiesSchema,
   })

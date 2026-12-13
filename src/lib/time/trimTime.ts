@@ -144,8 +144,38 @@ export function resolveAndValidateTrimBoundsUs(input: ResolveTrimInput): Resolve
 }
 
 /**
+ * Clamps persisted integer-microsecond trim bounds `[startUs, endUs]` against an optional
+ * authoritative `sourceDurationUs` so legacy or externally modified invalid values
+ * (e.g. `end_us > sourceDurationUs`) are immediately sanitized in integer microseconds.
+ */
+export function clampPersistedTrimToSourceUs(
+  startUs: number,
+  endUs: number,
+  sourceDurationUs: number | null,
+): { startUs: number; endUs: number } {
+  const safeStart = Math.max(0, Math.round(startUs));
+  const safeEnd = Math.max(0, Math.round(endUs));
+
+  if (sourceDurationUs === null) {
+    return {
+      startUs: safeStart,
+      endUs: Math.max(safeStart, safeEnd),
+    };
+  }
+
+  const exactDurationUs = Math.max(0, Math.round(sourceDurationUs));
+  const clampedStart = Math.min(safeStart, exactDurationUs);
+  const clampedEnd = Math.max(clampedStart, Math.min(safeEnd, exactDurationUs));
+  return {
+    startUs: clampedStart,
+    endUs: clampedEnd,
+  };
+}
+
+/**
  * Non-throwing helper deriving live integer-microsecond preview bounds for markers/player
- * while preserving exact underlying `originalStartUs` / `originalEndUs` when untouched.
+ * while preserving exact underlying `originalStartUs` / `originalEndUs` when untouched
+ * and strictly clamping any invalid/in-progress input to `[0, sourceDurationUs]`.
  */
 export function resolveLiveTrimUs(input: ResolveTrimInput): { startUs: number; endUs: number } {
   const result = resolveAndValidateTrimBoundsUs(input);
@@ -155,10 +185,9 @@ export function resolveLiveTrimUs(input: ResolveTrimInput): { startUs: number; e
 
   const parsedStart = parseDecimalSecondsToUs(input.startText);
   const parsedEnd = parseDecimalSecondsToUs(input.endText);
-  return {
-    startUs: parsedStart ?? Math.max(0, Math.round(input.originalStartUs)),
-    endUs: parsedEnd ?? Math.max(0, Math.round(input.originalEndUs)),
-  };
+  const rawStart = parsedStart ?? Math.max(0, Math.round(input.originalStartUs));
+  const rawEnd = parsedEnd ?? Math.max(0, Math.round(input.originalEndUs));
+  return clampPersistedTrimToSourceUs(rawStart, rawEnd, input.sourceDurationUs);
 }
 
 export interface EffectiveTrimRangeUs {

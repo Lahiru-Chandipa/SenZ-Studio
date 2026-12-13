@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   ImportedMediaItemSchema,
+  MediaAssetSchema,
   MediaKindSchema,
   RejectedLocalMediaSchema,
 } from "./media";
@@ -72,6 +73,7 @@ export const RankingClipPropertiesSchema = z.object({
   }),
   voiceover_volume: z.number().finite().min(0).max(2).default(1.0),
   sfx_gain: z.number().finite().min(0).max(2).default(0.8),
+  is_muted: z.boolean().default(false),
 });
 export type RankingClipProperties = z.infer<typeof RankingClipPropertiesSchema>;
 
@@ -86,7 +88,7 @@ export const RankingClipSchema = z.object({
   media_asset_id: z.string().min(1).nullable(),
   start_us: z.number().int().nonnegative(),
   end_us: z.number().int().nonnegative(),
-  volume: z.number().finite().min(0).max(2),
+  volume: z.number().finite().min(0).max(1),
   title_text: z.string(),
   properties_json: z.string(),
   created_at: z.string(),
@@ -124,8 +126,8 @@ export const UpdateRankingClipInputSchema = z
     volume: z
       .number()
       .finite()
-      .min(0, "Volume must be between 0.0 and 2.0.")
-      .max(2, "Volume must be between 0.0 and 2.0.")
+      .min(0, "Volume must be between 0.0 and 1.0.")
+      .max(1, "Volume must be between 0.0 and 1.0.")
       .optional(),
     title_text: z.string().max(200, "Clip title must be 200 characters or fewer.").optional(),
     properties: RankingClipPropertiesSchema.optional(),
@@ -149,6 +151,25 @@ export const ReorderRankingClipsInputSchema = z.object({
   update_rank_numbers: z.boolean().optional(),
 });
 export type ReorderRankingClipsInput = z.infer<typeof ReorderRankingClipsInputSchema>;
+
+export const RemoveProjectMediaAssetInputSchema = z.object({
+  asset_id: z.string().trim().min(1, "Media asset ID cannot be empty."),
+  unassign_ranking_slots: z.boolean().default(false),
+});
+export type RemoveProjectMediaAssetInput = z.infer<typeof RemoveProjectMediaAssetInputSchema>;
+
+export const RemoveAllProjectMediaInputSchema = z.object({
+  unassign_ranking_slots: z.boolean().default(false),
+});
+export type RemoveAllProjectMediaInput = z.infer<typeof RemoveAllProjectMediaInputSchema>;
+
+export const RemoveProjectMediaOutcomeSchema = z.object({
+  removed_asset_ids: z.array(z.string().min(1)),
+  affected_clip_ids: z.array(z.string().min(1)),
+  media_assets: z.array(MediaAssetSchema),
+  ranking_clips: z.array(RankingClipSchema),
+});
+export type RemoveProjectMediaOutcome = z.infer<typeof RemoveProjectMediaOutcomeSchema>;
 
 /**
  * Parses and validates a slot's `properties_json` string, falling back cleanly

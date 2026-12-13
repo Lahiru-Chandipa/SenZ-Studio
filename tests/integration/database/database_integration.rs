@@ -1225,6 +1225,7 @@ async fn ranking_service_assigns_shared_asset_to_multiple_slots_with_independent
         },
         voiceover_volume: 0.75,
         sfx_gain: 0.5,
+        is_muted: true,
     };
     let props_2 = RankingClipProperties {
         schema_version: 1,
@@ -1249,6 +1250,7 @@ async fn ranking_service_assigns_shared_asset_to_multiple_slots_with_independent
         },
         voiceover_volume: 1.25,
         sfx_gain: 1.0,
+        is_muted: false,
     };
 
     RankingService::update_slot(
@@ -1271,13 +1273,30 @@ async fn ranking_service_assigns_shared_asset_to_multiple_slots_with_independent
             clip_id: slot_2_id.clone(),
             start_us: Some(3_000_000),
             end_us: Some(6_500_000),
-            volume: Some(1.65),
+            volume: Some(0.85),
             title_text: Some("Climax Moment".to_string()),
             properties: Some(props_2.clone()),
         },
     )
     .await
     .expect("update rank 2 independently");
+
+    // 2b. Reject clip volume strictly > 1.0 (e.g. 1.5 / 2.0)
+    assert!(matches!(
+        RankingService::update_slot(
+            &active_db,
+            UpdateRankingClipInput {
+                clip_id: slot_2_id.clone(),
+                start_us: None,
+                end_us: None,
+                volume: Some(1.5),
+                title_text: None,
+                properties: None,
+            },
+        )
+        .await,
+        Err(AppError::Validation(_))
+    ));
 
     // 3. Reject trim end_us exceeding source duration (7_000_000 us) or end_us < start_us
     assert!(matches!(
@@ -1334,12 +1353,36 @@ async fn ranking_service_assigns_shared_asset_to_multiple_slots_with_independent
     assert_eq!(r2.media_asset_id.as_deref(), Some("shared-vid-1"));
     assert_eq!(r2.start_us, 3_000_000);
     assert_eq!(r2.end_us, 6_500_000);
-    assert!((r2.volume - 1.65).abs() < f64::EPSILON);
+    assert!((r2.volume - 0.85).abs() < f64::EPSILON);
     assert_eq!(r2.title_text, "Climax Moment");
     assert_eq!(
         RankingClipProperties::from_json_validated(&r2.properties_json).expect("r2 props"),
         props_2
     );
+
+    // 4b. Legacy DB row with volume > 1.0 (e.g. 1.75) clamps safely to 1.0 on read without breaking reopen
+    let reopened_db_for_legacy = service
+        .db_manager()
+        .active_project()
+        .await
+        .expect("reopened db for legacy check");
+    let slot_2_clone = slot_2_id.clone();
+    reopened_db_for_legacy
+        .with_write_tx(move |tx| {
+            tx.execute(
+                "UPDATE ranking_clips SET volume = 1.75 WHERE id = ?1;",
+                rusqlite::params![slot_2_clone],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("seed legacy >1.0 clip volume directly in sqlite");
+    let clamped_r2 = reopened_db_for_legacy
+        .get_ranking_clip(slot_2_id.clone())
+        .await
+        .expect("read legacy row")
+        .expect("slot 2 exists");
+    assert!((clamped_r2.volume - 1.0).abs() < f64::EPSILON);
 
     // 5. Replace Rank 1 with image asset (defaults to 3_000_000 us), then clear Rank 1 (None)
     //    -> media_assets stays intact AND Rank 2 remains untouched!

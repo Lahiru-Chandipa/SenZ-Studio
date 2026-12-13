@@ -62,3 +62,18 @@ export async function resolveTemporaryDraftPlaybackSource(
 export async function revokeTemporaryPlaybackGrants(): Promise<number> {
   return invokeValidated("revoke_temporary_playback_grants", undefined, z.number().int().nonnegative());
 }
+
+/**
+ * Revokes a single temporary project-less draft playback grant for a specific canonical path.
+ */
+export async function revokeTemporaryPlaybackGrantForPath(canonicalPath: string): Promise<boolean> {
+  const trimmed = canonicalPath.trim();
+  if (!trimmed) {
+    return false;
+  }
+  return invokeValidated(
+    "revoke_temporary_playback_grant_for_path",
+    { canonicalPath: trimmed },
+    z.boolean(),
+  );
+}

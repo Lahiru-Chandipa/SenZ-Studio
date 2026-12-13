@@ -5,7 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use senz_studio_lib::db::GlobalDb;
 use senz_studio_lib::domain::ranking::{
     ClipAnimationTransition, ClipPositionOffsets, ClipTitleStyle, RankNumberAppearance,
-    RankingClipProperties, default_ranking_clip_properties_json, validate_gain,
+    RankingClipProperties, default_ranking_clip_properties_json, validate_clip_volume,
+    validate_gain,
 };
 use senz_studio_lib::domain::time::{RationalFps, validate_non_negative_us, validate_positive_us};
 use senz_studio_lib::error::AppError;
@@ -618,23 +619,59 @@ fn ranking_clip_properties_validation_enforces_schema_and_bounds() {
     };
     assert!(matches!(bad_anim.validate(), Err(AppError::Validation(_))));
 
-    // 5. Gain validator enforces finite [0.0, 2.0]
-    assert_eq!(validate_gain("volume", 0.0).expect("min gain"), 0.0);
-    assert_eq!(validate_gain("volume", 2.0).expect("max gain"), 2.0);
+    // 5. Clip volume validator enforces strict finite [0.0, 1.0] (0%–100%)
+    assert_eq!(
+        validate_clip_volume("volume", 0.0).expect("min volume"),
+        0.0
+    );
+    assert_eq!(
+        validate_clip_volume("volume", 1.0).expect("max volume"),
+        1.0
+    );
     assert!(matches!(
-        validate_gain("volume", -0.01),
+        validate_clip_volume("volume", -0.01),
         Err(AppError::Validation(_))
     ));
     assert!(matches!(
-        validate_gain("volume", 2.01),
+        validate_clip_volume("volume", 1.01),
         Err(AppError::Validation(_))
     ));
     assert!(matches!(
-        validate_gain("volume", f64::NAN),
+        validate_clip_volume("volume", 1.5),
         Err(AppError::Validation(_))
     ));
     assert!(matches!(
-        validate_gain("volume", f64::INFINITY),
+        validate_clip_volume("volume", 2.0),
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        validate_clip_volume("volume", f64::NAN),
+        Err(AppError::Validation(_))
+    ));
+
+    // 6. Future voiceover/sfx gain validator continues enforcing finite [0.0, 2.0]
+    assert_eq!(
+        validate_gain("voiceover_volume", 0.0).expect("min gain"),
+        0.0
+    );
+    assert_eq!(
+        validate_gain("voiceover_volume", 2.0).expect("max gain"),
+        2.0
+    );
+    assert!(matches!(
+        validate_gain("voiceover_volume", -0.01),
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        validate_gain("voiceover_volume", 2.01),
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        validate_gain("voiceover_volume", f64::NAN),
+        Err(AppError::Validation(_))
+    ));
+    assert!(matches!(
+        validate_gain("voiceover_volume", f64::INFINITY),
         Err(AppError::Validation(_))
     ));
 }

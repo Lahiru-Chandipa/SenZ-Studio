@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::db::ProjectDb;
-use crate::domain::project::{ImportJob, MediaAsset};
+use crate::db::{ProjectDb, project_repo};
+use crate::domain::project::{ImportJob, MediaAsset, RankingClip};
 use crate::error::{AppError, AppResult};
 
 use super::ffprobe::MediaMetadataService;
@@ -310,6 +310,153 @@ pub async fn relink_external_media_asset(
             validated.display_name,
         )
         .await
+}
+
+/// Outcome of removing one or all Project Media assets from `project.db`.
+/// Never modifies or deletes the user's original external media files on disk.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoveProjectMediaOutcome {
+    pub removed_asset_ids: Vec<String>,
+    pub affected_clip_ids: Vec<String>,
+    pub media_assets: Vec<MediaAsset>,
+    pub ranking_clips: Vec<RankingClip>,
+}
+
+/// Safely removes a single Project Media asset metadata record from `project.db` inside an
+/// atomic `BEGIN IMMEDIATE` transaction.
+///
+/// Safety invariants:
+/// - NEVER deletes or modifies the user's original external media file on disk.
+/// - Preserves `timeline_items` `ON DELETE RESTRICT` integrity (`AppError::AssetInUse`).
+/// - Rejects removal with `AppError::AssetInUse` if assigned to ranking slots unless
+///   `unassign_ranking_slots` is explicitly `true` (after user confirmation).
+/// - When `unassign_ranking_slots` is `true`, clears affected ranking slot assignments and
+///   resets their trim ranges to `0..0` atomically before deleting the asset row.
+pub async fn remove_project_media_asset(
+    project_db: &ProjectDb,
+    asset_id: &str,
+    unassign_ranking_slots: bool,
+) -> AppResult<RemoveProjectMediaOutcome> {
+    let trimmed_id = asset_id.trim();
+    if trimmed_id.is_empty() || trimmed_id.len() > 128 || trimmed_id.chars().any(char::is_control) {
+        return Err(AppError::Validation(
+            "asset_id must be a valid non-empty identifier.".to_string(),
+        ));
+    }
+    let asset_id = trimmed_id.to_string();
+
+    project_db
+        .with_write_tx(move |tx| {
+            let existing = project_repo::get_media_asset(tx, &asset_id)?.ok_or_else(|| {
+                AppError::NotFound(format!("Media asset '{asset_id}' was not found."))
+            })?;
+
+            if project_repo::count_timeline_items_for_asset(tx, &asset_id)? > 0 {
+                return Err(AppError::AssetInUse(format!(
+                    "'{}' is currently referenced by timeline items and cannot be removed.",
+                    existing.display_name
+                )));
+            }
+
+            let affected_clip_ids = project_repo::list_ranking_clip_ids_for_asset(tx, &asset_id)?;
+            if !affected_clip_ids.is_empty() && !unassign_ranking_slots {
+                return Err(AppError::AssetInUse(format!(
+                    "'{}' is assigned to {} ranking slot(s). Confirm removal to unassign those slots.",
+                    existing.display_name,
+                    affected_clip_ids.len()
+                )));
+            }
+
+            if !affected_clip_ids.is_empty() {
+                let now = Utc::now().to_rfc3339();
+                project_repo::unassign_ranking_clips_for_asset(tx, &asset_id, &now)?;
+            }
+
+            project_repo::delete_media_asset(tx, &asset_id)?;
+
+            let media_assets = project_repo::list_media_assets(tx)?;
+            let ranking_clips = load_active_ranking_clips_tx(tx)?;
+
+            Ok(RemoveProjectMediaOutcome {
+                removed_asset_ids: vec![asset_id],
+                affected_clip_ids,
+                media_assets,
+                ranking_clips,
+            })
+        })
+        .await
+}
+
+/// Safely removes all Project Media asset metadata records from `project.db` inside ONE
+/// atomic `BEGIN IMMEDIATE` transaction.
+///
+/// Safety invariants:
+/// - NEVER deletes or modifies any external user media files on disk.
+/// - Preserves `timeline_items` `ON DELETE RESTRICT` integrity (`AppError::AssetInUse`).
+/// - Requires `unassign_ranking_slots = true` when any ranking slot has an assigned asset.
+/// - Keeps all ranking slots, ranks, playback order, titles, and appearance settings intact,
+///   clearing only their media assignments and resetting trim bounds to `0..0`.
+pub async fn remove_all_project_media_assets(
+    project_db: &ProjectDb,
+    unassign_ranking_slots: bool,
+) -> AppResult<RemoveProjectMediaOutcome> {
+    project_db
+        .with_write_tx(move |tx| {
+            let existing_assets = project_repo::list_media_assets(tx)?;
+            if existing_assets.is_empty() {
+                let ranking_clips = load_active_ranking_clips_tx(tx)?;
+                return Ok(RemoveProjectMediaOutcome {
+                    removed_asset_ids: Vec::new(),
+                    affected_clip_ids: Vec::new(),
+                    media_assets: Vec::new(),
+                    ranking_clips,
+                });
+            }
+
+            if project_repo::count_all_timeline_items_with_media(tx)? > 0 {
+                return Err(AppError::AssetInUse(
+                    "One or more media assets are referenced by timeline items and cannot be removed."
+                        .to_string(),
+                ));
+            }
+
+            let affected_clip_ids = project_repo::list_assigned_ranking_clip_ids(tx)?;
+            if !affected_clip_ids.is_empty() && !unassign_ranking_slots {
+                return Err(AppError::AssetInUse(format!(
+                    "{} ranking slot(s) currently reference Project Media. Confirm Delete All to unassign them.",
+                    affected_clip_ids.len()
+                )));
+            }
+
+            if !affected_clip_ids.is_empty() {
+                let now = Utc::now().to_rfc3339();
+                project_repo::unassign_all_ranking_clips(tx, &now)?;
+            }
+
+            let removed_asset_ids: Vec<String> =
+                existing_assets.into_iter().map(|asset| asset.id).collect();
+            project_repo::delete_all_media_assets(tx)?;
+
+            let ranking_clips = load_active_ranking_clips_tx(tx)?;
+
+            Ok(RemoveProjectMediaOutcome {
+                removed_asset_ids,
+                affected_clip_ids,
+                media_assets: Vec::new(),
+                ranking_clips,
+            })
+        })
+        .await
+}
+
+fn load_active_ranking_clips_tx(tx: &rusqlite::Connection) -> AppResult<Vec<RankingClip>> {
+    let Some(cfg) = project_repo::get_project_config(tx)? else {
+        return Ok(Vec::new());
+    };
+    let Some(ranking) = project_repo::get_ranking_config(tx, &cfg.id)? else {
+        return Ok(Vec::new());
+    };
+    project_repo::list_ranking_clips_by_rank(tx, &ranking.id)
 }
 
 fn build_external_media_asset(

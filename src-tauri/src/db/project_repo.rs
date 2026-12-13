@@ -144,7 +144,8 @@ fn map_ranking_clip_row(row: &Row<'_>) -> rusqlite::Result<RankingClip> {
         media_asset_id: row.get(4)?,
         start_us: row.get(5)?,
         end_us: row.get(6)?,
-        volume: row.get(7)?,
+        // Clamp legacy persisted volumes > 1.0 safely down to 1.0 (0%–100% strict range).
+        volume: row.get::<_, f64>(7)?.clamp(0.0, 1.0),
         title_text: row.get(8)?,
         properties_json: row.get(9)?,
         created_at: row.get(10)?,
@@ -486,6 +487,98 @@ pub fn delete_media_asset(conn: &Connection, asset_id: &str) -> AppResult<bool> 
             Err(AppError::AssetInUse(format!(
                 "Media asset '{asset_id}' is referenced by timeline or ranking clips"
             )))
+        }
+        Err(other) => Err(AppError::from(other)),
+    }
+}
+
+/// Counts `timeline_items` rows referencing a specific `media_asset_id`.
+pub fn count_timeline_items_for_asset(conn: &Connection, asset_id: &str) -> AppResult<i64> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM timeline_items WHERE media_asset_id = ?1;",
+        params![asset_id],
+        |row| row.get(0),
+    )?;
+    Ok(count)
+}
+
+/// Counts all `timeline_items` rows referencing any `media_asset_id`.
+pub fn count_all_timeline_items_with_media(conn: &Connection) -> AppResult<i64> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM timeline_items WHERE media_asset_id IS NOT NULL;",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(count)
+}
+
+/// Lists `ranking_clips` IDs referencing a specific `media_asset_id` ordered by `rank_number ASC`.
+pub fn list_ranking_clip_ids_for_asset(
+    conn: &Connection,
+    asset_id: &str,
+) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM ranking_clips WHERE media_asset_id = ?1 ORDER BY rank_number ASC;",
+    )?;
+    let rows = stmt.query_map(params![asset_id], |row| row.get::<_, String>(0))?;
+    let mut ids = Vec::new();
+    for row in rows {
+        ids.push(row?);
+    }
+    Ok(ids)
+}
+
+/// Lists all `ranking_clips` IDs that currently have an assigned `media_asset_id`.
+pub fn list_assigned_ranking_clip_ids(conn: &Connection) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM ranking_clips WHERE media_asset_id IS NOT NULL ORDER BY rank_number ASC;",
+    )?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut ids = Vec::new();
+    for row in rows {
+        ids.push(row?);
+    }
+    Ok(ids)
+}
+
+/// Unassigns all `ranking_clips` referencing `asset_id`, resetting their trim bounds to `0..0`.
+pub fn unassign_ranking_clips_for_asset(
+    conn: &Connection,
+    asset_id: &str,
+    updated_at: &str,
+) -> AppResult<usize> {
+    let affected = conn.execute(
+        "UPDATE ranking_clips
+         SET media_asset_id = NULL, start_us = 0, end_us = 0, updated_at = ?2
+         WHERE media_asset_id = ?1;",
+        params![asset_id, updated_at],
+    )?;
+    Ok(affected)
+}
+
+/// Unassigns all `ranking_clips` with assigned media, resetting their trim bounds to `0..0`.
+pub fn unassign_all_ranking_clips(conn: &Connection, updated_at: &str) -> AppResult<usize> {
+    let affected = conn.execute(
+        "UPDATE ranking_clips
+         SET media_asset_id = NULL, start_us = 0, end_us = 0, updated_at = ?1
+         WHERE media_asset_id IS NOT NULL;",
+        params![updated_at],
+    )?;
+    Ok(affected)
+}
+
+/// Deletes all `media_assets` metadata rows from `project.db`, mapping FK restriction to `AssetInUse`.
+/// Never deletes external user media files on disk.
+pub fn delete_all_media_assets(conn: &Connection) -> AppResult<usize> {
+    match conn.execute("DELETE FROM media_assets;", []) {
+        Ok(affected) => Ok(affected),
+        Err(rusqlite::Error::SqliteFailure(sqlite_err, _))
+            if sqlite_err.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            Err(AppError::AssetInUse(
+                "One or more media assets are still referenced by timeline or ranking clips"
+                    .to_string(),
+            ))
         }
         Err(other) => Err(AppError::from(other)),
     }
