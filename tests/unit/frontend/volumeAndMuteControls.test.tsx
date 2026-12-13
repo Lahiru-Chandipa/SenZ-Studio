@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -242,7 +242,7 @@ describe("Task 2: Strict 0–100% Clip Volume & Dedicated Synchronized Mute Cont
     );
 
     const videoEl = (await screen.findByLabelText("Video Rank 1 video player")) as HTMLVideoElement;
-    expect(videoEl.muted).toBe(true);
+    await waitFor(() => expect(videoEl.muted).toBe(true));
     expect(screen.getByLabelText("Video Rank 1 volume")).toHaveValue("0");
 
     // Unmuting after reopen restores the saved 55% volume

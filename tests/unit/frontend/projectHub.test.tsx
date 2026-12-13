@@ -14,6 +14,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { App } from "../../../src/app/App";
 import type { ProjectDetails, ProjectRegistryEntry } from "../../../src/lib/schemas/project";
+import { DEFAULT_RANKING_HEADER_STYLE } from "../../../src/lib/schemas/ranking";
 import { useProjectStore } from "../../../src/stores/projectStore";
 
 function makeProjectDetails(overrides?: {
@@ -195,6 +196,7 @@ describe("Project Hub (Library) and Video Ranking IPC integration", () => {
       expect(mockInvoke).toHaveBeenCalledWith("save_project_draft", {
         input: {
           ranking_title: "Ranking the Top 3 Storms — Final",
+          title_style: DEFAULT_RANKING_HEADER_STYLE,
           video_height_percent: 75,
           background_color: "#111317",
           enable_caption: true,

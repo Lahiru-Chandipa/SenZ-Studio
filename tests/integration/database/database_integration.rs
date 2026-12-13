@@ -793,6 +793,7 @@ async fn project_service_creates_lists_opens_closes_and_persists_drafts_across_r
         .save_project_draft(SaveProjectDraftInput {
             name: Some("Top 3 Extreme Storms".to_string()),
             ranking_title: Some("Ranking the Top 3 Extreme Storms".to_string()),
+            title_style: None,
             video_height_percent: Some(75),
             background_color: Some("#2B2A2A".to_string()),
             enable_caption: Some(true),
@@ -960,6 +961,7 @@ async fn project_service_rejects_invalid_names_duplicate_paths_and_unknown_ids()
         .save_project_draft(SaveProjectDraftInput {
             name: None,
             ranking_title: Some("Orphan".to_string()),
+            title_style: None,
             video_height_percent: None,
             background_color: None,
             enable_caption: None,
@@ -1214,10 +1216,12 @@ async fn ranking_service_assigns_shared_asset_to_multiple_slots_with_independent
             label_override: Some("TOP 1".to_string()),
             color: "#EF4444".to_string(),
             size_percent: 125,
+            ..Default::default()
         },
         title_style: ClipTitleStyle {
             color: "#FFFFFF".to_string(),
             font_size: 36,
+            ..Default::default()
         },
         animation_transition: ClipAnimationTransition {
             enter_animation: "pop".to_string(),
@@ -1239,10 +1243,12 @@ async fn ranking_service_assigns_shared_asset_to_multiple_slots_with_independent
             label_override: None,
             color: "#3B82F6".to_string(),
             size_percent: 90,
+            ..Default::default()
         },
         title_style: ClipTitleStyle {
             color: "#E5E7EB".to_string(),
             font_size: 24,
+            ..Default::default()
         },
         animation_transition: ClipAnimationTransition {
             enter_animation: "fade".to_string(),
@@ -1495,6 +1501,122 @@ async fn ranking_service_enforces_strict_project_isolation() {
 
     let cross_slot_delete = RankingService::delete_slot(&db_b, &proj_a_slot_id).await;
     assert!(matches!(cross_slot_delete, Err(AppError::NotFound(_))));
+
+    service.db_manager().shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn phase_2d1_header_style_and_extended_clip_properties_persist_and_preserve_legacy_data() {
+    use senz_studio_lib::domain::ranking::RankingHeaderStyle;
+
+    let ws = IsolatedDbWorkspace::new("phase_2d1_composition_persistence");
+    let service = make_isolated_project_service(&ws).await;
+
+    let created = service
+        .create_project(CreateProjectInput {
+            name: "Composition Persist Test".to_string(),
+            folder_slug: Some("composition-persist".to_string()),
+            width: Some(1080),
+            height: Some(1920),
+            fps_num: Some(30),
+            fps_den: Some(1),
+            background_color: Some("#111827".to_string()),
+        })
+        .await
+        .expect("create project");
+
+    // 1. Persist custom RankingHeaderStyle via save_project_draft
+    let custom_header = RankingHeaderStyle {
+        enabled: true,
+        background_color: "#0F172A".to_string(),
+        background_opacity: 80,
+        blur_px: 14,
+        width_percent: 72,
+        alignment: "right".to_string(),
+        font_size: 34,
+        bold: true,
+        italic: true,
+        text_color: "#F8FAFC".to_string(),
+        stroke_color: "#020617".to_string(),
+        stroke_width: 3,
+        ..RankingHeaderStyle::default()
+    };
+
+    service
+        .save_project_draft(SaveProjectDraftInput {
+            ranking_title: Some("Top 5 Mountain Peaks".to_string()),
+            title_style: Some(custom_header.clone()),
+            video_height_percent: Some(80),
+            ..Default::default()
+        })
+        .await
+        .expect("save custom header style");
+
+    // 2. Subsequent partial save omitting title_style MUST preserve existing title_style_json
+    service
+        .save_project_draft(SaveProjectDraftInput {
+            video_height_percent: Some(100),
+            ..Default::default()
+        })
+        .await
+        .expect("partial save preserving header style");
+
+    // 3. Persist extended RankNumberAppearance & ClipTitleStyle on Slot 1
+    let db = service
+        .db_manager()
+        .active_project()
+        .await
+        .expect("active project db");
+    let slot_1_id = created.ranking_clips[0].id.clone();
+
+    let mut custom_props = RankingClipProperties::default();
+    custom_props.number_appearance.x_percent = 12;
+    custom_props.number_appearance.y_percent = Some(38);
+    custom_props.number_appearance.bold = false;
+    custom_props.number_appearance.stroke_color = "#1E293B".to_string();
+    custom_props.number_appearance.stroke_width = 4;
+    custom_props.title_style.bold = false;
+    custom_props.title_style.stroke_color = "#334155".to_string();
+    custom_props.title_style.stroke_width = 5;
+    custom_props.title_style.x_percent = 45;
+    custom_props.title_style.y_percent = 84;
+
+    RankingService::update_slot(
+        &db,
+        UpdateRankingClipInput {
+            clip_id: slot_1_id.clone(),
+            start_us: None,
+            end_us: None,
+            volume: None,
+            title_text: Some("Everest Base".to_string()),
+            properties: Some(custom_props.clone()),
+        },
+    )
+    .await
+    .expect("update slot 1 extended properties");
+
+    // 4. Close and reopen -> verify complete round-trip fidelity
+    service.close_project().await.expect("close");
+    let reopened = service
+        .open_project(&created.config.id)
+        .await
+        .expect("reopen");
+
+    assert_eq!(reopened.ranking_config.video_height_percent, 100);
+    let reopened_header =
+        RankingHeaderStyle::from_json_validated(&reopened.ranking_config.title_style_json)
+            .expect("parse reopened header style");
+    assert_eq!(reopened_header, custom_header);
+
+    let reopened_slot_1 = reopened
+        .ranking_clips
+        .iter()
+        .find(|c| c.id == slot_1_id)
+        .expect("slot 1 present");
+    let reopened_props =
+        RankingClipProperties::from_json_validated(&reopened_slot_1.properties_json)
+            .expect("parse reopened slot 1 props");
+    assert_eq!(reopened_props, custom_props);
 
     service.db_manager().shutdown().await.expect("shutdown");
 }

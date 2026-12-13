@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { MediaAssetSchema } from "./media";
-import { RankingClipPropertiesSchema, RankingClipSchema } from "./ranking";
+import {
+  RankingClipPropertiesSchema,
+  RankingClipSchema,
+  RankingHeaderStyleSchema,
+} from "./ranking";
 import {
   RationalFpsSchema,
   formatAspectLabel,
@@ -103,6 +107,7 @@ export type CreateProjectInput = z.infer<typeof CreateProjectInputSchema>;
 export const SaveProjectDraftInputSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   ranking_title: z.string().max(200).optional(),
+  title_style: RankingHeaderStyleSchema.optional(),
   video_height_percent: z.number().int().min(10).max(100).optional(),
   background_color: z
     .string()

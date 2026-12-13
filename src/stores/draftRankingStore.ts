@@ -12,8 +12,10 @@ import type {
 } from "../lib/schemas/project";
 import {
   DEFAULT_RANKING_CLIP_PROPERTIES,
+  DEFAULT_RANKING_HEADER_STYLE,
   parseRankingClipProperties,
   type RankingClip,
+  type RankingHeaderStyle,
   type UpdateRankingClipInput,
 } from "../lib/schemas/ranking";
 
@@ -86,6 +88,7 @@ function validatedLocalToTempAsset(media: ValidatedLocalMedia): MediaAsset {
 
 export interface DraftRankingState {
   title: string;
+  titleStyle: RankingHeaderStyle;
   videoHeightPercent: number;
   backgroundColor: string;
   enableCaption: boolean;
@@ -95,6 +98,7 @@ export interface DraftRankingState {
   clips: RankingClip[];
 
   setTitle: (title: string) => void;
+  setTitleStyle: (style: RankingHeaderStyle) => void;
   setVideoHeightPercent: (height: number) => void;
   setBackgroundColor: (color: string) => void;
   setEnableCaption: (enabled: boolean) => void;
@@ -125,6 +129,7 @@ export interface DraftRankingState {
 
 export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
   title: "",
+  titleStyle: DEFAULT_RANKING_HEADER_STYLE,
   videoHeightPercent: DEFAULT_DRAFT_VIDEO_HEIGHT,
   backgroundColor: DEFAULT_DRAFT_BACKGROUND_COLOR,
   enableCaption: false,
@@ -134,6 +139,7 @@ export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
   clips: createInitialDraftClips(),
 
   setTitle: (title) => set({ title }),
+  setTitleStyle: (titleStyle) => set({ titleStyle }),
   setVideoHeightPercent: (videoHeightPercent) => set({ videoHeightPercent }),
   setBackgroundColor: (backgroundColor) => set({ backgroundColor }),
   setEnableCaption: (enableCaption) => set({ enableCaption }),
@@ -182,6 +188,9 @@ export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
     });
 
     const playback = usePlaybackStore.getState();
+    if (affectedClipIds.length > 0) {
+      playback.stopMainPreviewPlayback();
+    }
     for (const clipId of affectedClipIds) {
       if (playback.activePlaybackClipId === clipId) {
         playback.setActivePlaybackClip(null);
@@ -229,6 +238,7 @@ export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
     });
 
     const playback = usePlaybackStore.getState();
+    playback.stopMainPreviewPlayback();
     playback.setActivePlaybackClip(null);
     playback.clearPendingPlay();
 
@@ -287,6 +297,7 @@ export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
       updated_at: new Date().toISOString(),
     };
 
+    usePlaybackStore.getState().stopMainPreviewPlayback();
     set({
       clips: state.clips.map((clip) => (clip.id === clipId ? updated : clip)),
     });
@@ -407,6 +418,7 @@ export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
       },
       ranking: {
         ranking_title: state.title,
+        title_style: state.titleStyle,
         video_height_percent: state.videoHeightPercent,
         background_color: normalizedColor,
         enable_caption: state.enableCaption,
@@ -433,10 +445,12 @@ export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
   resetDraft: (options) => {
     const hadTemporaryMedia = get().mediaAssets.length > 0;
     const shouldRevoke = options?.revokeGrants ?? true;
+    usePlaybackStore.getState().stopMainPreviewPlayback();
     nextDraftSlotCounter = 3;
     nextDraftAssetCounter = 1;
     set({
       title: "",
+      titleStyle: DEFAULT_RANKING_HEADER_STYLE,
       videoHeightPercent: DEFAULT_DRAFT_VIDEO_HEIGHT,
       backgroundColor: DEFAULT_DRAFT_BACKGROUND_COLOR,
       enableCaption: false,

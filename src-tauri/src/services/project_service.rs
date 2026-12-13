@@ -9,7 +9,10 @@ use crate::db::{DatabaseManager, ProjectDb};
 use crate::domain::project::{
     MediaAsset, ProjectConfig, ProjectRegistryEntry, RankingClip, RankingConfig,
 };
-use crate::domain::ranking::{RankingClipProperties, validate_clip_volume};
+use crate::domain::ranking::{
+    RankingClipProperties, RankingHeaderStyle, default_ranking_header_style_json,
+    validate_clip_volume,
+};
 use crate::domain::time::{Microseconds, RationalFps, validate_non_negative_us};
 use crate::error::{AppError, AppResult};
 use crate::media::ffprobe::MediaMetadataService;
@@ -46,6 +49,7 @@ pub struct CreateProjectInput {
 pub struct SaveProjectDraftInput {
     pub name: Option<String>,
     pub ranking_title: Option<String>,
+    pub title_style: Option<RankingHeaderStyle>,
     pub video_height_percent: Option<i64>,
     pub background_color: Option<String>,
     pub enable_caption: Option<bool>,
@@ -220,6 +224,10 @@ impl ProjectService {
                 "Ranking title must be 200 characters or fewer".to_string(),
             ));
         }
+        let title_style_json = match input.ranking.title_style {
+            Some(ref style) => style.to_validated_json()?,
+            None => default_ranking_header_style_json(),
+        };
         let video_height_percent = input.ranking.video_height_percent.unwrap_or(80);
         if !(10..=100).contains(&video_height_percent) {
             return Err(AppError::Validation(format!(
@@ -371,6 +379,7 @@ impl ProjectService {
                     AppError::NotFound("Newly initialized ranking config is missing".to_string())
                 })?;
             ranking_cfg.title_text = ranking_title;
+            ranking_cfg.title_style_json = title_style_json;
             ranking_cfg.video_height_percent = video_height_percent;
             ranking_cfg.background_color = background_color;
             ranking_cfg.enable_caption = enable_caption;
@@ -541,6 +550,9 @@ impl ProjectService {
                 ));
             }
             ranking.title_text = title;
+        }
+        if let Some(ref style) = input.title_style {
+            ranking.title_style_json = style.to_validated_json()?;
         }
         if let Some(height_pct) = input.video_height_percent {
             if !(10..=100).contains(&height_pct) {

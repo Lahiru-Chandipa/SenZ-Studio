@@ -196,6 +196,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     set({ isMutating: true, error: null, notice: null });
     try {
       const details = await projectIpc.createProject(input);
+      usePlaybackStore.getState().resetPlayback();
       set((state) => ({
         activeProject: details,
         projects: upsertProjectSummaryFirst(state.projects, details.summary),
@@ -217,6 +218,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     set({ isMutating: true, error: null, notice: null });
     try {
       const details = await projectIpc.createProjectFromRankingDraft(input);
+      usePlaybackStore.getState().resetPlayback();
       set((state) => ({
         activeProject: details,
         projects: upsertProjectSummaryFirst(state.projects, details.summary),
@@ -238,6 +240,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     set({ isMutating: true, error: null, notice: null });
     try {
       const details = await projectIpc.openProject(projectId);
+      usePlaybackStore.getState().resetPlayback();
       set((state) => ({
         activeProject: details,
         projects: upsertProjectSummaryFirst(state.projects, details.summary),
@@ -259,6 +262,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     set({ isMutating: true, error: null, notice: null });
     try {
       await projectIpc.closeProject();
+      usePlaybackStore.getState().resetPlayback();
       set({
         activeProject: null,
         isMutating: false,
@@ -441,6 +445,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       });
 
       const playback = usePlaybackStore.getState();
+      if (outcome.affected_clip_ids.length > 0) {
+        playback.stopMainPreviewPlayback();
+      }
       for (const affectedClipId of outcome.affected_clip_ids) {
         if (playback.activePlaybackClipId === affectedClipId) {
           playback.setActivePlaybackClip(null);
@@ -484,6 +491,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       });
 
       const playback = usePlaybackStore.getState();
+      playback.stopMainPreviewPlayback();
       playback.setActivePlaybackClip(null);
       playback.clearPendingPlay();
 
@@ -551,6 +559,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         clip_id: clipId,
         media_asset_id: mediaAssetId,
       });
+      usePlaybackStore.getState().stopMainPreviewPlayback();
       set((state) => {
         if (!state.activeProject) {
           return {

@@ -928,6 +928,12 @@ async fn create_project_from_ranking_draft_persists_settings_deduplicated_media_
                 ranking: SaveProjectDraftInput {
                     name: None,
                     ranking_title: Some("Top 3 Promoted Clips".to_string()),
+                    title_style: Some(senz_studio_lib::domain::ranking::RankingHeaderStyle {
+                        width_percent: 78,
+                        blur_px: 12,
+                        alignment: "left".to_string(),
+                        ..Default::default()
+                    }),
                     video_height_percent: Some(85),
                     background_color: Some("#111317".to_string()),
                     enable_caption: Some(true),
@@ -1008,6 +1014,14 @@ async fn create_project_from_ranking_draft_persists_settings_deduplicated_media_
         .await
         .expect("reopen project 1");
     assert_eq!(reopened.ranking_config.title_text, "Top 3 Promoted Clips");
+    let promoted_header =
+        senz_studio_lib::domain::ranking::RankingHeaderStyle::from_json_validated(
+            &reopened.ranking_config.title_style_json,
+        )
+        .expect("parse promoted header style");
+    assert_eq!(promoted_header.width_percent, 78);
+    assert_eq!(promoted_header.blur_px, 12);
+    assert_eq!(promoted_header.alignment, "left");
     assert_eq!(reopened.ranking_config.video_height_percent, 85);
     assert_eq!(reopened.config.background_color, "#111317");
     assert!(reopened.ranking_config.enable_caption);

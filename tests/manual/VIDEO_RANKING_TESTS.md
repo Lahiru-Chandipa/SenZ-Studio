@@ -76,9 +76,44 @@ Verify these 11 end-to-end steps inside `pnpm tauri dev` starting with **no open
 
 ---
 
-## Part D: Planned Future Checkpoints (Not Implemented Yet — Do Not Mark Passing Until Built)
+## Part D: Milestone 4, Stage 3 — Main Ranking Preview Verification (Active Now — Awaiting Manual macOS Sign-Off)
 
-- [ ] **Milestone 2, Stage 5:** Direct HTTPS URL importing with streaming download progress, cancellation, and SSRF verification.
-- [ ] **Milestone 3–4:** Multi-track timeline editing and synchronized live video Preview playback.
-- [ ] **Milestone 5:** Shared SVG ranking badge & title overlays with empirical preview-vs-rasterized parity verification.
+Verify these end-to-end scenarios inside `pnpm tauri dev` (real macOS WKWebView):
+
+1. **Empty & Temporary Draft Preview:**
+   - [ ] Open **Video Ranking** with no active project and no media: confirm right-side Preview shows `Preview Empty`, `9:16 · 1080 × 1920 · 30 fps`, disabled transport (`0:00 / 0:00`), and live typing in **Video Ranking Title** appears safely on the stage.
+   - [ ] Import 2 local videos in Unsaved Draft mode and confirm Main Preview plays sequentially before saving as a project, then promotes cleanly after **Save as Draft**.
+2. **Sequential Multi-Clip Playback & Exact Trim Boundaries:**
+   - [ ] Assign 3+ real clips (mix `MP4`/`MOV` and a still image `.png`/`.jpg`) with non-zero `Start at` and `End at` values (including a 1+ GB video).
+   - [ ] Click **Play** in the right-side Main Preview panel: verify clips play sequentially in order, cut cleanly at each clip's `End at` without audio bleed, still images hold for `3.0s` (or custom trim), and playback stops cleanly at the final assembled duration.
+   - [ ] Click **Play** again from the end and verify clean restart from `0:00`.
+3. **Same-Asset Consecutive Slots:**
+   - [ ] Assign the same video to `Video Rank 1` (`1.0s–3.0s`) and `Video Rank 2` (`6.0s–9.0s`) with different volumes and titles.
+   - [ ] Confirm smooth transition from Rank 1 to Rank 2 without reload stall, applying Rank 2's trim, volume, active rank highlight, and clip title.
+4. **Ordering & Shuffle:**
+   - [ ] Reorder clips in **Playback Order** (e.g., `#3 → #2 → #1` countdown) and confirm Main Preview plays in that exact order while the left-side ranking ladder stays `1., 2., 3.` with the active rank highlighted as playback moves (`3.` → `2.` → `1.`).
+   - [ ] Toggle **Shuffle** and click **Shuffle** again; confirm playback follows the shuffled sequence and editing a clip's volume/title does NOT re-shuffle unexpectedly.
+5. **Canvas Aspect Ratio, `object-contain`, Overlays & Volume/Mute:**
+   - [ ] Test `9:16`, `16:9`, and `1:1` projects: verify true aspect ratio, `object-contain` (never stretched/cropped), live **Background** color, **Video height**, **Size & Position**, **Video Ranking Title**, **Number Appearance**, and **Clip Title**.
+   - [ ] Confirm per-clip volume (`0–100%`) and per-clip Mute apply independently; confirm Main Preview's bottom Mute icon silences preview audio without mutating persisted slot mute states.
+6. **Assembled Scrubbing, Pause/Resume & Fullscreen:**
+   - [ ] Pause mid-clip and resume (must resume in place without rewinding to `Start at`).
+   - [ ] Scrub forward and backward across clip boundaries (both paused and playing) and test `Home` / `End` keys and Fullscreen toggle.
+7. **Single-Owner Playback Coordination:**
+   - [ ] Start Main Preview, then passively expand/select another ranking slot card → Main Preview **must keep playing**.
+   - [ ] While Main Preview is playing, click **Play** on any Clip Monitor → Main Preview pauses immediately (zero overlapping audio).
+   - [ ] While Clip Monitor is playing, click **Play** on Main Preview → Clip Monitor pauses immediately.
+8. **Media Deletion, Replacement, Missing/Unsupported & Project Lifecycle:**
+   - [ ] While Main Preview is playing Clip 1, delete Clip 2's asset (future segment) via **Project Media** → playback pauses cleanly, duration updates, original file stays intact on Mac.
+   - [ ] While Main Preview is playing Clip 1, delete Clip 1's asset or click **Delete All** → playback stops cleanly, returns to `Preview Empty` when empty, original Mac files remain intact, and re-importing works immediately without reopening the project.
+   - [ ] Replace an assigned slot's asset while playing → playback stops and loads the replacement cleanly.
+   - [ ] Test an `MKV` (`Preview Unsupported`) or moved/missing file: shows honest fallback when alone, or skips cleanly with a non-blocking status pill when other playable clips exist.
+   - [ ] Switch projects via **Recently Created** and close the active project while playing → old playback stops cleanly with zero stale audio/video leak.
+
+---
+
+## Part E: Planned Future Checkpoints (Not Implemented Yet — Do Not Mark Passing Until Built)
+
+- [ ] **Milestone 2, Deferred:** Direct HTTPS URL importing with streaming download progress, cancellation, and SSRF verification.
+- [ ] **Milestone 5:** Multi-track timeline editing, Web Audio mixing, animations/transitions, and shared SVG overlay rasterization parity verification.
 - [ ] **Milestone 6:** `Generate Video Ranking` exports local `.mp4` via local FFmpeg with progress, cancellation, and Reveal in Finder.

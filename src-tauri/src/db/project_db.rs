@@ -16,6 +16,7 @@ use crate::domain::project::{
     ImportJob, MediaAsset, ProjectConfig, ProjectManifest, RankingClip, RankingConfig,
     TimelineItem, Track,
 };
+use crate::domain::ranking::default_ranking_header_style_json;
 use crate::error::{AppError, AppResult};
 
 const PROJECT_DB_FILENAME: &str = "project.db";
@@ -75,7 +76,7 @@ impl ProjectDb {
                     id: Uuid::new_v4().to_string(),
                     project_id: config.id.clone(),
                     title_text: String::new(),
-                    title_style_json: r#"{"schemaVersion":1}"#.to_string(),
+                    title_style_json: default_ranking_header_style_json(),
                     video_height_percent: 80,
                     background_color: config.background_color.clone(),
                     enable_caption: false,

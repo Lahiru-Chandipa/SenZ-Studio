@@ -1,7 +1,13 @@
+import { useEffect, useRef, useState } from "react";
 import { MoveVertical } from "lucide-react";
 import { ToggleSwitch } from "../../components/ui/ToggleSwitch";
+import {
+  MAX_VIDEO_HEIGHT_PERCENT,
+  MIN_VIDEO_HEIGHT_PERCENT,
+} from "../../lib/composition/rankingComposition";
 
 const HEX_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/;
+const DIGITS_ONLY_PATTERN = /^[0-9]+$/;
 
 interface GeneralSettingsSectionProps {
   videoHeightPercent: number;
@@ -24,14 +30,53 @@ export function GeneralSettingsSection({
 }: GeneralSettingsSectionProps) {
   const safeSwatchColor = HEX_COLOR_PATTERN.test(backgroundColor) ? backgroundColor : "#2B2A2A";
 
-  const handleHeightChange = (raw: string) => {
-    const parsed = Number.parseInt(raw, 10);
-    if (Number.isNaN(parsed)) {
-      onVideoHeightChange(10);
+  const [heightText, setHeightText] = useState<string>(() => String(videoHeightPercent));
+  const isEditingHeightRef = useRef(false);
+
+  // Sync local input text when external state changes (project switch, reopen, reset)
+  // while never clobbering an active user edit in progress.
+  useEffect(() => {
+    if (!isEditingHeightRef.current) {
+      setHeightText(String(videoHeightPercent));
+    }
+  }, [videoHeightPercent]);
+
+  const handleHeightInputChange = (raw: string) => {
+    setHeightText(raw);
+    const trimmed = raw.trim();
+    if (!DIGITS_ONLY_PATTERN.test(trimmed)) {
       return;
     }
-    const clamped = Math.max(10, Math.min(100, parsed));
-    onVideoHeightChange(clamped);
+    const parsed = Number.parseInt(trimmed, 10);
+    if (
+      Number.isFinite(parsed) &&
+      parsed >= MIN_VIDEO_HEIGHT_PERCENT &&
+      parsed <= MAX_VIDEO_HEIGHT_PERCENT
+    ) {
+      onVideoHeightChange(parsed);
+    }
+  };
+
+  const commitHeightInput = () => {
+    isEditingHeightRef.current = false;
+    const trimmed = heightText.trim();
+    if (trimmed.length === 0) {
+      setHeightText(String(videoHeightPercent));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setHeightText(String(videoHeightPercent));
+      return;
+    }
+    const clamped = Math.max(
+      MIN_VIDEO_HEIGHT_PERCENT,
+      Math.min(MAX_VIDEO_HEIGHT_PERCENT, Math.round(parsed)),
+    );
+    setHeightText(String(clamped));
+    if (clamped !== videoHeightPercent) {
+      onVideoHeightChange(clamped);
+    }
   };
 
   return (
@@ -62,11 +107,25 @@ export function GeneralSettingsSection({
               <input
                 id="general-video-height"
                 type="number"
-                min={10}
-                max={100}
+                inputMode="numeric"
+                min={MIN_VIDEO_HEIGHT_PERCENT}
+                max={MAX_VIDEO_HEIGHT_PERCENT}
+                step={1}
                 disabled={disabled}
-                value={videoHeightPercent}
-                onChange={(event) => handleHeightChange(event.target.value)}
+                value={heightText}
+                onFocus={() => {
+                  isEditingHeightRef.current = true;
+                }}
+                onChange={(event) => handleHeightInputChange(event.target.value)}
+                onBlur={commitHeightInput}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    commitHeightInput();
+                  } else if (event.key === "Escape") {
+                    isEditingHeightRef.current = false;
+                    setHeightText(String(videoHeightPercent));
+                  }
+                }}
                 className="font-mono-code w-full bg-transparent text-[12px] text-[var(--text-primary)] focus:outline-none disabled:opacity-60"
               />
             </div>

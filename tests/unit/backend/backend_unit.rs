@@ -596,6 +596,7 @@ fn ranking_clip_properties_validation_enforces_schema_and_bounds() {
             label_override: Some("Top\n1".to_string()),
             color: "#F59E0B".to_string(),
             size_percent: 100,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -605,6 +606,7 @@ fn ranking_clip_properties_validation_enforces_schema_and_bounds() {
         title_style: ClipTitleStyle {
             color: "red".to_string(),
             font_size: 28,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -917,4 +919,94 @@ fn playback_range_unit_is_case_insensitive_and_uri_and_origin_validation_are_str
         derive_trusted_app_origin(None, true),
         DEFAULT_PROD_APP_ORIGIN
     );
+}
+
+#[test]
+fn ranking_header_style_and_extended_clip_properties_validate_and_load_legacy_json() {
+    use senz_studio_lib::domain::ranking::{RankingClipProperties, RankingHeaderStyle};
+
+    // Legacy minimal header JSON hydrates cleanly with documented defaults
+    let legacy_header =
+        RankingHeaderStyle::from_json_validated(r#"{"schemaVersion":1}"#).expect("legacy header");
+    assert_eq!(legacy_header, RankingHeaderStyle::default());
+    assert!(legacy_header.enabled);
+    assert_eq!(legacy_header.width_percent, 92);
+    assert_eq!(legacy_header.blur_px, 8);
+    assert_eq!(legacy_header.alignment, "center");
+    assert!(legacy_header.bold);
+    assert!(!legacy_header.italic);
+
+    // Custom header style validates and round-trips cleanly
+    let custom_header = RankingHeaderStyle {
+        enabled: true,
+        background_color: "#112233".to_string(),
+        background_opacity: 85,
+        blur_px: 16,
+        width_percent: 68,
+        alignment: "left".to_string(),
+        font_size: 36,
+        bold: false,
+        italic: true,
+        text_color: "#FACC15".to_string(),
+        stroke_color: "#0A0A0A".to_string(),
+        stroke_width: 4,
+        ..RankingHeaderStyle::default()
+    };
+    let serialized = custom_header
+        .to_validated_json()
+        .expect("serialize custom header");
+    let round_tripped =
+        RankingHeaderStyle::from_json_validated(&serialized).expect("parse custom header");
+    assert_eq!(round_tripped, custom_header);
+
+    // Reject out-of-range header values
+    let mut bad_width = custom_header.clone();
+    bad_width.width_percent = 15;
+    assert!(matches!(bad_width.validate(), Err(AppError::Validation(_))));
+
+    let mut bad_blur = custom_header.clone();
+    bad_blur.blur_px = 40;
+    assert!(matches!(bad_blur.validate(), Err(AppError::Validation(_))));
+
+    let mut bad_align = custom_header.clone();
+    bad_align.alignment = "justify".to_string();
+    assert!(matches!(bad_align.validate(), Err(AppError::Validation(_))));
+
+    let mut bad_stroke = custom_header.clone();
+    bad_stroke.stroke_width = 20;
+    assert!(matches!(
+        bad_stroke.validate(),
+        Err(AppError::Validation(_))
+    ));
+
+    // Legacy clip properties JSON (missing new x_percent, y_percent, bold, stroke_* fields) hydrates cleanly
+    let legacy_clip_json = r##"{"schemaVersion":1,"position":{"top":0,"right":0,"left":0,"bottom":0},"number_appearance":{"label_override":"#1","color":"#EF4444","size_percent":120},"title_style":{"color":"#60A5FA","font_size":34},"animation_transition":{"enter_animation":"none","transition_kind":"none"},"voiceover_volume":1.0,"sfx_gain":0.8,"is_muted":false}"##;
+    let parsed_clip =
+        RankingClipProperties::from_json_validated(legacy_clip_json).expect("legacy clip props");
+    assert_eq!(parsed_clip.number_appearance.x_percent, 6);
+    assert_eq!(parsed_clip.number_appearance.y_percent, None);
+    assert!(parsed_clip.number_appearance.bold);
+    assert_eq!(parsed_clip.number_appearance.stroke_color, "#000000");
+    assert_eq!(parsed_clip.number_appearance.stroke_width, 2);
+    assert!(parsed_clip.title_style.bold);
+    assert_eq!(parsed_clip.title_style.stroke_color, "#000000");
+    assert_eq!(parsed_clip.title_style.stroke_width, 2);
+    assert_eq!(parsed_clip.title_style.x_percent, 50);
+    assert_eq!(parsed_clip.title_style.y_percent, 78);
+
+    // Reject out-of-range extended clip properties
+    let mut bad_x = parsed_clip.clone();
+    bad_x.number_appearance.x_percent = 105;
+    assert!(matches!(bad_x.validate(), Err(AppError::Validation(_))));
+
+    let mut bad_y = parsed_clip.clone();
+    bad_y.number_appearance.y_percent = Some(-1);
+    assert!(matches!(bad_y.validate(), Err(AppError::Validation(_))));
+
+    let mut bad_title_stroke = parsed_clip;
+    bad_title_stroke.title_style.stroke_width = 15;
+    assert!(matches!(
+        bad_title_stroke.validate(),
+        Err(AppError::Validation(_))
+    ));
 }
