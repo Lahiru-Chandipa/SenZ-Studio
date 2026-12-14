@@ -26,6 +26,25 @@ export type BackgroundFillMode = (typeof BACKGROUND_FILL_MODE_OPTIONS)[number];
 export const ACTIVE_HIGHLIGHT_MODE_OPTIONS = ["none", "color", "glow", "pill"] as const;
 export type ActiveHighlightMode = (typeof ACTIVE_HIGHLIGHT_MODE_OPTIONS)[number];
 
+export const TEXT_BLEND_MODE_OPTIONS = [
+  "normal",
+  "multiply",
+  "screen",
+  "overlay",
+  "darken",
+  "lighten",
+] as const;
+export type TextBlendMode = (typeof TEXT_BLEND_MODE_OPTIONS)[number];
+
+export const TEXT_BACKGROUND_STYLE_OPTIONS = ["box", "pill", "line"] as const;
+export type TextBackgroundStyle = (typeof TEXT_BACKGROUND_STYLE_OPTIONS)[number];
+
+export const TEXT_GLOW_PRESET_OPTIONS = ["soft", "neon", "halo"] as const;
+export type TextGlowPreset = (typeof TEXT_GLOW_PRESET_OPTIONS)[number];
+
+export const TEXT_CURVE_STYLE_OPTIONS = ["arc_up", "arc_down"] as const;
+export type TextCurveStyle = (typeof TEXT_CURVE_STYLE_OPTIONS)[number];
+
 export const HEADER_FONT_FAMILY_OPTIONS = [
   "Archivo Black",
   "Inter",
@@ -63,6 +82,7 @@ export const RichTextRunStyleSchema = z.object({
   color: HexColorSchema.optional(),
   bold: z.boolean().optional(),
   italic: z.boolean().optional(),
+  underline: z.boolean().optional(),
   font_size: z.number().int().min(12).max(120).optional(),
   font_family: z.enum(HEADER_FONT_FAMILY_OPTIONS).optional(),
 });
@@ -87,6 +107,63 @@ export const RichTextDocumentSchema = z.object({
 });
 export type RichTextDocument = z.infer<typeof RichTextDocumentSchema>;
 
+export const ClipTextTransformSchema = z.object({
+  scale_percent: z.number().int().min(25).max(300).optional(),
+  scale_x_percent: z.number().int().min(25).max(300).optional(),
+  scale_y_percent: z.number().int().min(25).max(300).optional(),
+  uniform_scale: z.boolean().optional(),
+  rotation_deg: z.number().int().min(-180).max(180).optional(),
+});
+export type ClipTextTransform = z.infer<typeof ClipTextTransformSchema>;
+
+export const ClipTextBlendSchema = z.object({
+  enabled: z.boolean().default(false),
+  mode: z.enum(TEXT_BLEND_MODE_OPTIONS).optional(),
+  opacity: z.number().int().min(0).max(100).optional(),
+});
+export type ClipTextBlend = z.infer<typeof ClipTextBlendSchema>;
+
+export const ClipTextBackgroundSchema = z.object({
+  enabled: z.boolean().default(false),
+  style: z.enum(TEXT_BACKGROUND_STYLE_OPTIONS).optional(),
+  color: HexColorSchema.optional(),
+  opacity: z.number().int().min(0).max(100).optional(),
+  corner_radius_px: z.number().int().min(0).max(64).optional(),
+  padding_x_px: z.number().int().min(0).max(80).optional(),
+  padding_y_px: z.number().int().min(0).max(80).optional(),
+  offset_x_px: z.number().int().min(-100).max(100).optional(),
+  offset_y_px: z.number().int().min(-100).max(100).optional(),
+});
+export type ClipTextBackground = z.infer<typeof ClipTextBackgroundSchema>;
+
+export const ClipTextGlowSchema = z.object({
+  enabled: z.boolean().default(false),
+  preset: z.enum(TEXT_GLOW_PRESET_OPTIONS).optional(),
+  color: HexColorSchema.optional(),
+  intensity: z.number().int().min(0).max(100).optional(),
+  range_px: z.number().int().min(0).max(60).optional(),
+  offset_x_px: z.number().int().min(-40).max(40).optional(),
+  offset_y_px: z.number().int().min(-40).max(40).optional(),
+});
+export type ClipTextGlow = z.infer<typeof ClipTextGlowSchema>;
+
+export const ClipTextShadowSchema = z.object({
+  enabled: z.boolean().default(false),
+  color: HexColorSchema.optional(),
+  opacity: z.number().int().min(0).max(100).optional(),
+  blur_px: z.number().int().min(0).max(40).optional(),
+  distance_px: z.number().int().min(0).max(40).optional(),
+  angle_deg: z.number().int().min(-180).max(180).optional(),
+});
+export type ClipTextShadow = z.infer<typeof ClipTextShadowSchema>;
+
+export const ClipTextCurveSchema = z.object({
+  enabled: z.boolean().default(false),
+  style: z.enum(TEXT_CURVE_STYLE_OPTIONS).optional(),
+  strength_deg: z.number().int().min(-120).max(120).optional(),
+});
+export type ClipTextCurve = z.infer<typeof ClipTextCurveSchema>;
+
 export const RankingHeaderStyleSchema = z.object({
   schemaVersion: z.literal(RANKING_HEADER_STYLE_SCHEMA_VERSION).default(1),
   enabled: z.boolean().default(true),
@@ -103,9 +180,20 @@ export const RankingHeaderStyleSchema = z.object({
   font_size: z.number().int().min(14).max(96).default(28),
   bold: z.boolean().default(true),
   italic: z.boolean().default(false),
+  underline: z.boolean().optional(),
+  letter_spacing_px: z.number().int().min(-4).max(24).optional(),
+  line_height_percent: z.number().int().min(80).max(220).optional(),
   text_color: HexColorSchema.default("#FFFFFF"),
+  stroke_enabled: z.boolean().optional(),
   stroke_color: HexColorSchema.default("#000000"),
   stroke_width: z.number().int().min(0).max(12).default(2),
+  preset_id: z.string().max(48).nullable().optional(),
+  transform: ClipTextTransformSchema.nullable().optional(),
+  blend: ClipTextBlendSchema.nullable().optional(),
+  background: ClipTextBackgroundSchema.nullable().optional(),
+  glow: ClipTextGlowSchema.nullable().optional(),
+  shadow: ClipTextShadowSchema.nullable().optional(),
+  curve: ClipTextCurveSchema.nullable().optional(),
   rich_text: RichTextDocumentSchema.nullable().optional(),
 });
 export type RankingHeaderStyle = z.infer<typeof RankingHeaderStyleSchema>;
@@ -236,6 +324,15 @@ export const RankNumberAppearanceSchema = z.object({
 });
 export type RankNumberAppearance = z.infer<typeof RankNumberAppearanceSchema>;
 
+export const ClipVideoTransformSchema = z.object({
+  scale_percent: z.number().int().min(25).max(300).optional(),
+  scale_x_percent: z.number().int().min(25).max(300).optional(),
+  scale_y_percent: z.number().int().min(25).max(300).optional(),
+  uniform_scale: z.boolean().optional(),
+  rotation_deg: z.number().int().min(-180).max(180).optional(),
+});
+export type ClipVideoTransform = z.infer<typeof ClipVideoTransformSchema>;
+
 export const ClipTitleStyleSchema = z.object({
   enabled: z.boolean().default(true),
   font_family: z.enum(HEADER_FONT_FAMILY_OPTIONS).default("Inter"),
@@ -244,10 +341,21 @@ export const ClipTitleStyleSchema = z.object({
   font_size: z.number().int().min(12).max(120).default(28),
   bold: z.boolean().default(true),
   italic: z.boolean().default(false),
+  underline: z.boolean().optional(),
+  letter_spacing_px: z.number().int().min(-4).max(24).optional(),
+  line_height_percent: z.number().int().min(80).max(220).optional(),
+  stroke_enabled: z.boolean().optional(),
   stroke_color: HexColorSchema.default("#000000"),
   stroke_width: z.number().int().min(0).max(12).default(2),
   x_percent: z.number().int().min(0).max(100).default(50),
   y_percent: z.number().int().min(0).max(100).default(78),
+  preset_id: z.string().max(48).nullable().optional(),
+  transform: ClipTextTransformSchema.nullable().optional(),
+  blend: ClipTextBlendSchema.nullable().optional(),
+  background: ClipTextBackgroundSchema.nullable().optional(),
+  glow: ClipTextGlowSchema.nullable().optional(),
+  shadow: ClipTextShadowSchema.nullable().optional(),
+  curve: ClipTextCurveSchema.nullable().optional(),
   rich_text: RichTextDocumentSchema.nullable().optional(),
 });
 export type ClipTitleStyle = z.infer<typeof ClipTitleStyleSchema>;
@@ -255,12 +363,16 @@ export type ClipTitleStyle = z.infer<typeof ClipTitleStyleSchema>;
 export const ClipAnimationTransitionSchema = z.object({
   enter_animation: z.enum(ENTER_ANIMATION_PRESETS).default("none"),
   transition_kind: z.enum(TRANSITION_KIND_PRESETS).default("none"),
+  duration_ms: z.number().int().min(100).max(2000).optional(),
+  delay_ms: z.number().int().min(0).max(2000).optional(),
+  transition_duration_ms: z.number().int().min(100).max(2000).optional(),
 });
 export type ClipAnimationTransition = z.infer<typeof ClipAnimationTransitionSchema>;
 
 export const RankingClipPropertiesSchema = z.object({
   schemaVersion: z.literal(RANKING_CLIP_PROPERTIES_SCHEMA_VERSION).default(1),
   position: ClipPositionOffsetsSchema.default({ top: 0, right: 0, left: 0, bottom: 0 }),
+  video_transform: ClipVideoTransformSchema.nullable().optional(),
   number_appearance: RankNumberAppearanceSchema.default({
     label_override: null,
     color: "#F59E0B",

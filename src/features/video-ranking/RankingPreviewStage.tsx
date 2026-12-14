@@ -129,8 +129,16 @@ export const RankingPreviewStage = memo(function RankingPreviewStage({
     ],
   );
 
-  const { canvas, canvasBackground, videoViewport, headerBar, rankNumberLayer, activeClipLabel } =
-    composition;
+  const {
+    canvas,
+    canvasBackground,
+    videoViewport,
+    videoTransform,
+    clipAnimation,
+    headerBar,
+    rankNumberLayer,
+    activeClipLabel,
+  } = composition;
   const isCompletelyEmpty = sequence.assignedSlotCount === 0;
   const hasOnlyUnplayableAssigned =
     sequence.assignedSlotCount > 0 && sequence.segments.length === 0;
@@ -154,6 +162,49 @@ export const RankingPreviewStage = memo(function RankingPreviewStage({
       : rankNumberLayer.panel.verticalAlign === "bottom"
         ? "flex-end"
         : "flex-start";
+
+  const videoTransformCss =
+    videoTransform.scaleXPercent !== 100 ||
+    videoTransform.scaleYPercent !== 100 ||
+    videoTransform.rotationDeg !== 0
+      ? `scale(${videoTransform.scaleXPercent / 100}, ${videoTransform.scaleYPercent / 100}) rotate(${videoTransform.rotationDeg}deg)`
+      : undefined;
+
+  const entranceAnimationCss =
+    clipAnimation.enterAnimation !== "none"
+      ? `senz-enter-${clipAnimation.enterAnimation.replace("_", "-")} ${clipAnimation.durationMs}ms cubic-bezier(0.22, 1, 0.36, 1) ${clipAnimation.delayMs}ms both`
+      : undefined;
+
+  const headerTitleTransformParts: string[] = [];
+  if (
+    headerBar.transform.scaleXPercent !== 100 ||
+    headerBar.transform.scaleYPercent !== 100
+  ) {
+    headerTitleTransformParts.push(
+      `scale(${headerBar.transform.scaleXPercent / 100}, ${headerBar.transform.scaleYPercent / 100})`,
+    );
+  }
+  if (headerBar.transform.rotationDeg !== 0) {
+    headerTitleTransformParts.push(`rotate(${headerBar.transform.rotationDeg}deg)`);
+  }
+  const headerNeedsVisibleOverflow =
+    headerTitleTransformParts.length > 0 ||
+    headerBar.curve.enabled ||
+    headerBar.glow.enabled ||
+    headerBar.shadow.enabled;
+
+  const clipLabelTransformParts = ["translate(-50%, -50%)"];
+  if (
+    activeClipLabel.transform.scaleXPercent !== 100 ||
+    activeClipLabel.transform.scaleYPercent !== 100
+  ) {
+    clipLabelTransformParts.push(
+      `scale(${activeClipLabel.transform.scaleXPercent / 100}, ${activeClipLabel.transform.scaleYPercent / 100})`,
+    );
+  }
+  if (activeClipLabel.transform.rotationDeg !== 0) {
+    clipLabelTransformParts.push(`rotate(${activeClipLabel.transform.rotationDeg}deg)`);
+  }
 
   const stageBaseColor =
     canvasBackground.mode === "original"
@@ -244,6 +295,10 @@ export const RankingPreviewStage = memo(function RankingPreviewStage({
             {/* Positioned Sharp Foreground Video Viewport (symmetric top/bottom against full canvas; strict object-contain) */}
             <div
               data-testid="preview-media-viewport"
+              data-enter-animation={clipAnimation.enterAnimation}
+              data-video-scale-x={videoTransform.scaleXPercent}
+              data-video-scale-y={videoTransform.scaleYPercent}
+              data-video-rotation={videoTransform.rotationDeg}
               style={{
                 position: "absolute",
                 left: 0,
@@ -254,6 +309,7 @@ export const RankingPreviewStage = memo(function RankingPreviewStage({
                   videoViewport.translateXPercent !== 0 || videoViewport.translateYPercent !== 0
                     ? `translate(${videoViewport.translateXPercent}%, ${videoViewport.translateYPercent}%)`
                     : undefined,
+                animation: entranceAnimationCss,
               }}
               className="z-[5] flex items-center justify-center overflow-hidden"
             >
@@ -380,6 +436,7 @@ export const RankingPreviewStage = memo(function RankingPreviewStage({
                     playsInline
                     preload={isPlaying || canvasBackground.mode === "blurred" ? "auto" : "metadata"}
                     aria-label={`Main preview video player for Video Rank ${activeSegment.rankNumber}`}
+                    style={{ transform: videoTransformCss }}
                     className="h-full w-full object-contain"
                     onLoadedMetadata={mediaHandlers.onLoadedMetadata}
                     onLoadedData={mediaHandlers.onLoadedData}
@@ -397,6 +454,7 @@ export const RankingPreviewStage = memo(function RankingPreviewStage({
                       src={sourceUrl}
                       alt={activeSegment.asset.display_name}
                       aria-label={`Main preview image for Video Rank ${activeSegment.rankNumber}`}
+                      style={{ transform: videoTransformCss }}
                       className="h-full w-full object-contain"
                       onLoad={mediaHandlers.onImageLoad}
                       onError={mediaHandlers.onImageError}
@@ -462,7 +520,7 @@ export const RankingPreviewStage = memo(function RankingPreviewStage({
 
         {/* Independent Safe Declarative Overlay Layer (strictly escaped React text nodes) */}
         <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
-          {/* 1. Configurable Multi-Line Rich-Text Ranking Header Bar (independent X/Y/W/minH/radius/font; never alters video viewport or shows project name) */}
+          {/* 1. Configurable Multi-Line Rich-Text Ranking Header Bar (independent X/Y/W/minH/radius/font + Basic/Bubble/Effects; never alters video viewport or clip labels) */}
           {headerBar.visible ? (
             <div
               data-testid="preview-ranking-header-bar"
@@ -481,24 +539,45 @@ export const RankingPreviewStage = memo(function RankingPreviewStage({
                 alignItems: "center",
                 justifyContent: headerJustifyContent,
                 textAlign: headerBar.alignment,
-                overflow: "hidden",
+                overflow: headerNeedsVisibleOverflow ? "visible" : "hidden",
+                mixBlendMode: headerBar.blend.enabled ? headerBar.blend.mode : undefined,
+                opacity: headerBar.blend.enabled ? headerBar.blend.opacity / 100 : undefined,
               }}
               className="px-3 py-1.5"
             >
-              <RichTextDisplay
-                testId="preview-ranking-title"
-                doc={headerBar.richText}
-                baseColor={headerBar.textColor}
-                baseBold={headerBar.bold}
-                baseItalic={headerBar.italic}
-                baseFontSizePx={headerBar.fontSizePx}
-                baseFontFamily={headerBar.fontFamily}
-                fontScale={PREVIEW_FONT_SCALE}
-                strokeColor={headerBar.strokeColor}
-                strokeWidthPx={headerBar.strokeWidthPx}
-                alignment={headerBar.alignment}
-                singleLine={false}
-              />
+              <div
+                data-testid="preview-ranking-title-transform"
+                style={{
+                  width: "100%",
+                  transform:
+                    headerTitleTransformParts.length > 0
+                      ? headerTitleTransformParts.join(" ")
+                      : undefined,
+                  transformOrigin: "center center",
+                }}
+              >
+                <RichTextDisplay
+                  testId="preview-ranking-title"
+                  doc={headerBar.richText}
+                  baseColor={headerBar.textColor}
+                  baseBold={headerBar.bold}
+                  baseItalic={headerBar.italic}
+                  baseUnderline={headerBar.underline}
+                  baseFontSizePx={headerBar.fontSizePx}
+                  baseFontFamily={headerBar.fontFamily}
+                  fontScale={PREVIEW_FONT_SCALE}
+                  letterSpacingPx={headerBar.letterSpacingPx}
+                  lineHeightPercent={headerBar.lineHeightPercent}
+                  strokeColor={headerBar.strokeColor}
+                  strokeWidthPx={headerBar.strokeWidthPx}
+                  alignment={headerBar.alignment}
+                  singleLine={false}
+                  background={headerBar.background}
+                  glow={headerBar.glow}
+                  shadow={headerBar.shadow}
+                  curve={headerBar.curve}
+                />
+              </div>
             </div>
           ) : null}
 
@@ -590,7 +669,7 @@ export const RankingPreviewStage = memo(function RankingPreviewStage({
             </div>
           ) : null}
 
-          {/* Layer 6: Independent Active Segment Rich-Text Clip Label (multi-line & per-word formatting, never combined with ranking numbers or header title) */}
+          {/* Layer 6: Independent Active Segment Rich-Text Clip Label (multi-line, per-word formatting & full text effects) */}
           {activeClipLabel.visible ? (
             <div
               data-testid="preview-active-clip-title"
@@ -598,13 +677,19 @@ export const RankingPreviewStage = memo(function RankingPreviewStage({
               data-rank-number={activeClipLabel.rankNumber ?? undefined}
               data-stroke-width={activeClipLabel.strokeWidthPx}
               data-stroke-color={activeClipLabel.strokeColor}
+              data-blend-mode={activeClipLabel.blend.enabled ? activeClipLabel.blend.mode : "normal"}
+              data-blend-opacity={activeClipLabel.blend.enabled ? activeClipLabel.blend.opacity : 100}
               style={{
                 position: "absolute",
                 left: `${activeClipLabel.xPercent}%`,
                 top: `${activeClipLabel.yPercent}%`,
-                transform: "translate(-50%, -50%)",
+                transform: clipLabelTransformParts.join(" "),
                 maxWidth: "90%",
                 textShadow: "none",
+                opacity: activeClipLabel.blend.enabled ? activeClipLabel.blend.opacity / 100 : 1,
+                mixBlendMode: activeClipLabel.blend.enabled
+                  ? activeClipLabel.blend.mode
+                  : undefined,
               }}
               className="pointer-events-none"
             >
@@ -613,12 +698,19 @@ export const RankingPreviewStage = memo(function RankingPreviewStage({
                 baseColor={activeClipLabel.color}
                 baseBold={activeClipLabel.bold}
                 baseItalic={activeClipLabel.italic}
+                baseUnderline={activeClipLabel.underline}
                 baseFontSizePx={activeClipLabel.fontSizePx}
                 baseFontFamily={activeClipLabel.fontFamily}
                 fontScale={PREVIEW_FONT_SCALE}
+                letterSpacingPx={activeClipLabel.letterSpacingPx}
+                lineHeightPercent={activeClipLabel.lineHeightPercent}
                 strokeColor={activeClipLabel.strokeColor}
                 strokeWidthPx={activeClipLabel.strokeWidthPx}
                 alignment={activeClipLabel.alignment}
+                background={activeClipLabel.background}
+                glow={activeClipLabel.glow}
+                shadow={activeClipLabel.shadow}
+                curve={activeClipLabel.curve}
                 singleLine={false}
               />
             </div>

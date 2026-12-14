@@ -616,6 +616,7 @@ fn ranking_clip_properties_validation_enforces_schema_and_bounds() {
         animation_transition: ClipAnimationTransition {
             enter_animation: "explode_3d".to_string(),
             transition_kind: "none".to_string(),
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -1071,6 +1072,7 @@ fn rich_text_document_validates_multiline_runs_and_rejects_unsafe_payloads() {
                             color: Some("#EF4444".to_string()),
                             bold: Some(true),
                             italic: None,
+                            underline: None,
                             font_size: Some(42),
                             font_family: Some("Impact".to_string()),
                         }),
@@ -1085,6 +1087,7 @@ fn rich_text_document_validates_multiline_runs_and_rejects_unsafe_payloads() {
                             color: Some("#FACC15".to_string()),
                             bold: None,
                             italic: Some(true),
+                            underline: None,
                             font_size: None,
                             font_family: None,
                         }),
@@ -1320,4 +1323,255 @@ fn clip_title_style_alignment_hydrates_legacy_json_and_validates_bounds() {
     let mut bad = RankingClipProperties::default();
     bad.title_style.alignment = "justify".to_string();
     assert!(matches!(bad.validate(), Err(AppError::Validation(_))));
+}
+
+#[test]
+fn phase2_clip_text_effects_video_transform_and_animation_timing_roundtrip_and_validate() {
+    use senz_studio_lib::domain::ranking::{
+        ClipTextBackground, ClipTextBlend, ClipTextCurve, ClipTextGlow, ClipTextShadow,
+        ClipTextTransform, ClipVideoTransform, RichTextDocument, RichTextLine, RichTextRun,
+        RichTextRunStyle,
+    };
+
+    // 1. Legacy JSON without any Phase 2 fields hydrates cleanly with None defaults
+    let legacy_json = r##"{"schemaVersion":1,"title_style":{"font_size":30,"color":"#FFFFFF"},"animation_transition":{"enter_animation":"fade","transition_kind":"none"}}"##;
+    let legacy = RankingClipProperties::from_json_validated(legacy_json)
+        .expect("hydrate legacy JSON without Phase 2 fields");
+    assert!(legacy.video_transform.is_none());
+    assert!(legacy.title_style.underline.is_none());
+    assert!(legacy.title_style.transform.is_none());
+    assert!(legacy.title_style.blend.is_none());
+    assert!(legacy.title_style.background.is_none());
+    assert!(legacy.title_style.glow.is_none());
+    assert!(legacy.title_style.shadow.is_none());
+    assert!(legacy.title_style.curve.is_none());
+    assert!(legacy.animation_transition.duration_ms.is_none());
+
+    // 2. Full Phase 2 clip effects, video transform, underline, and animation timing round-trip
+    let mut props = RankingClipProperties::default();
+    props.title_style.underline = Some(true);
+    props.title_style.letter_spacing_px = Some(4);
+    props.title_style.line_height_percent = Some(135);
+    props.title_style.stroke_enabled = Some(true);
+    props.title_style.preset_id = Some("neon-pink".to_string());
+    props.title_style.transform = Some(ClipTextTransform {
+        scale_percent: Some(125),
+        uniform_scale: Some(false),
+        scale_x_percent: Some(110),
+        scale_y_percent: Some(140),
+        rotation_deg: Some(-15),
+    });
+    props.title_style.blend = Some(ClipTextBlend {
+        enabled: true,
+        mode: Some("screen".to_string()),
+        opacity: Some(85),
+    });
+    props.title_style.background = Some(ClipTextBackground {
+        enabled: true,
+        style: Some("pill".to_string()),
+        color: Some("#111827".to_string()),
+        opacity: Some(90),
+        corner_radius_px: Some(16),
+        padding_x_px: Some(18),
+        padding_y_px: Some(8),
+        offset_x_px: Some(4),
+        offset_y_px: Some(-2),
+    });
+    props.title_style.glow = Some(ClipTextGlow {
+        enabled: true,
+        preset: Some("neon".to_string()),
+        color: Some("#EC4899".to_string()),
+        intensity: Some(80),
+        range_px: Some(24),
+        offset_x_px: Some(2),
+        offset_y_px: Some(-2),
+    });
+    props.title_style.shadow = Some(ClipTextShadow {
+        enabled: true,
+        color: Some("#000000".to_string()),
+        opacity: Some(90),
+        blur_px: Some(10),
+        distance_px: Some(8),
+        angle_deg: Some(-45),
+    });
+    props.title_style.curve = Some(ClipTextCurve {
+        enabled: true,
+        style: Some("arc_down".to_string()),
+        strength_deg: Some(45),
+    });
+    props.title_style.rich_text = Some(RichTextDocument {
+        schema_version: 1,
+        lines: vec![RichTextLine {
+            runs: vec![RichTextRun {
+                text: "Underlined".to_string(),
+                style: Some(RichTextRunStyle {
+                    color: Some("#FACC15".to_string()),
+                    bold: Some(true),
+                    italic: Some(false),
+                    underline: Some(true),
+                    font_size: Some(36),
+                    font_family: Some("Impact".to_string()),
+                }),
+            }],
+        }],
+    });
+    props.video_transform = Some(ClipVideoTransform {
+        scale_percent: Some(130),
+        uniform_scale: Some(false),
+        scale_x_percent: Some(130),
+        scale_y_percent: Some(115),
+        rotation_deg: Some(10),
+    });
+    props.animation_transition.enter_animation = "pop".to_string();
+    props.animation_transition.duration_ms = Some(450);
+    props.animation_transition.delay_ms = Some(150);
+    props.animation_transition.transition_kind = "crossfade".to_string();
+    props.animation_transition.transition_duration_ms = Some(400);
+
+    let serialized = props
+        .to_validated_json()
+        .expect("serialize valid Phase 2 properties");
+    let roundtripped = RankingClipProperties::from_json_validated(&serialized)
+        .expect("roundtrip valid Phase 2 properties");
+    assert_eq!(roundtripped, props);
+
+    // 3. Reject out-of-bounds / invalid values across Phase 2 structs
+    let mut bad_blend = props.clone();
+    bad_blend.title_style.blend = Some(ClipTextBlend {
+        enabled: true,
+        mode: Some("invalid_blend".to_string()),
+        opacity: Some(100),
+    });
+    assert!(matches!(bad_blend.validate(), Err(AppError::Validation(_))));
+
+    let mut bad_curve = props.clone();
+    bad_curve.title_style.curve = Some(ClipTextCurve {
+        enabled: true,
+        style: Some("arc_up".to_string()),
+        strength_deg: Some(250),
+    });
+    assert!(matches!(bad_curve.validate(), Err(AppError::Validation(_))));
+
+    let mut bad_video_scale = props.clone();
+    bad_video_scale.video_transform = Some(ClipVideoTransform {
+        scale_percent: Some(500),
+        ..Default::default()
+    });
+    assert!(matches!(
+        bad_video_scale.validate(),
+        Err(AppError::Validation(_))
+    ));
+
+    let mut bad_anim_duration = props;
+    bad_anim_duration.animation_transition.duration_ms = Some(5000);
+    assert!(matches!(
+        bad_anim_duration.validate(),
+        Err(AppError::Validation(_))
+    ));
+}
+
+#[test]
+fn main_ranking_title_advanced_effects_roundtrip_hydrate_legacy_and_validate_bounds() {
+    use senz_studio_lib::domain::ranking::{
+        ClipTextBackground, ClipTextBlend, ClipTextCurve, ClipTextGlow, ClipTextShadow,
+        ClipTextTransform, RankingHeaderStyle,
+    };
+
+    // 1. Legacy header JSON without any new Basic/Bubble/Effects fields hydrates cleanly
+    let legacy_header_json = r##"{"schemaVersion":1,"enabled":true,"font_family":"Archivo Black","font_size":32,"text_color":"#FFFFFF"}"##;
+    let legacy = RankingHeaderStyle::from_json_validated(legacy_header_json)
+        .expect("hydrate legacy RankingHeaderStyle");
+    assert_eq!(legacy.font_size, 32);
+    assert!(legacy.underline.is_none());
+    assert!(legacy.transform.is_none());
+    assert!(legacy.blend.is_none());
+    assert!(legacy.background.is_none());
+    assert!(legacy.glow.is_none());
+    assert!(legacy.shadow.is_none());
+    assert!(legacy.curve.is_none());
+
+    // 2. Full Main Ranking Title Basic/Bubble/Effects payload round-trips cleanly
+    let header = RankingHeaderStyle {
+        underline: Some(true),
+        letter_spacing_px: Some(5),
+        line_height_percent: Some(140),
+        stroke_enabled: Some(true),
+        preset_id: Some("neon-pink".to_string()),
+        transform: Some(ClipTextTransform {
+            scale_percent: Some(115),
+            uniform_scale: Some(false),
+            scale_x_percent: Some(120),
+            scale_y_percent: Some(110),
+            rotation_deg: Some(-8),
+        }),
+        blend: Some(ClipTextBlend {
+            enabled: true,
+            mode: Some("screen".to_string()),
+            opacity: Some(90),
+        }),
+        background: Some(ClipTextBackground {
+            enabled: true,
+            style: Some("line".to_string()),
+            color: Some("#000000".to_string()),
+            opacity: Some(88),
+            corner_radius_px: Some(8),
+            padding_x_px: Some(12),
+            padding_y_px: Some(6),
+            offset_x_px: Some(0),
+            offset_y_px: Some(2),
+        }),
+        glow: Some(ClipTextGlow {
+            enabled: true,
+            preset: Some("neon".to_string()),
+            color: Some("#EC4899".to_string()),
+            intensity: Some(85),
+            range_px: Some(24),
+            offset_x_px: Some(0),
+            offset_y_px: Some(0),
+        }),
+        shadow: Some(ClipTextShadow {
+            enabled: true,
+            color: Some("#000000".to_string()),
+            opacity: Some(90),
+            blur_px: Some(10),
+            distance_px: Some(6),
+            angle_deg: Some(-45),
+        }),
+        curve: Some(ClipTextCurve {
+            enabled: true,
+            style: Some("arc_up".to_string()),
+            strength_deg: Some(40),
+        }),
+        ..RankingHeaderStyle::default()
+    };
+
+    let serialized = header
+        .to_validated_json()
+        .expect("serialize Main Ranking Title advanced style");
+    let roundtripped = RankingHeaderStyle::from_json_validated(&serialized)
+        .expect("roundtrip Main Ranking Title advanced style");
+    assert_eq!(roundtripped, header);
+
+    // 3. Reject out-of-bounds values cleanly
+    let mut bad_spacing = header.clone();
+    bad_spacing.letter_spacing_px = Some(50);
+    assert!(matches!(
+        bad_spacing.validate(),
+        Err(AppError::Validation(_))
+    ));
+
+    let mut bad_line_height = header.clone();
+    bad_line_height.line_height_percent = Some(400);
+    assert!(matches!(
+        bad_line_height.validate(),
+        Err(AppError::Validation(_))
+    ));
+
+    let mut bad_curve = header;
+    bad_curve.curve = Some(ClipTextCurve {
+        enabled: true,
+        style: Some("arc_up".to_string()),
+        strength_deg: Some(180),
+    });
+    assert!(matches!(bad_curve.validate(), Err(AppError::Validation(_))));
 }

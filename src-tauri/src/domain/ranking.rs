@@ -14,6 +14,12 @@ pub const ALLOWED_VERTICAL_ALIGNMENTS: &[&str] = &["top", "center", "bottom"];
 pub const ALLOWED_BACKGROUND_MODES: &[&str] = &["blurred", "solid", "original"];
 pub const ALLOWED_BACKGROUND_FILL_MODES: &[&str] = &["cover", "contain", "stretch"];
 pub const ALLOWED_ACTIVE_HIGHLIGHT_MODES: &[&str] = &["none", "color", "glow", "pill"];
+pub const ALLOWED_TEXT_BLEND_MODES: &[&str] = &[
+    "normal", "multiply", "screen", "overlay", "darken", "lighten",
+];
+pub const ALLOWED_TEXT_BACKGROUND_STYLES: &[&str] = &["box", "pill", "line"];
+pub const ALLOWED_TEXT_GLOW_PRESETS: &[&str] = &["soft", "neon", "halo"];
+pub const ALLOWED_TEXT_CURVE_STYLES: &[&str] = &["arc_up", "arc_down"];
 pub const ALLOWED_HEADER_FONT_FAMILIES: &[&str] = &[
     "Archivo Black",
     "Inter",
@@ -32,6 +38,8 @@ pub struct RichTextRunStyle {
     pub bold: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub italic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -191,6 +199,28 @@ pub struct RankingHeaderStyle {
     #[serde(default = "default_stroke_width")]
     pub stroke_width: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_spacing_px: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height_percent: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<ClipTextTransform>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<ClipTextBlend>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<ClipTextBackground>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<ClipTextGlow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<ClipTextShadow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<ClipTextCurve>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rich_text: Option<RichTextDocument>,
 }
 
@@ -215,6 +245,17 @@ impl Default for RankingHeaderStyle {
             text_color: default_title_color(),
             stroke_color: default_stroke_color(),
             stroke_width: default_stroke_width(),
+            underline: None,
+            letter_spacing_px: None,
+            line_height_percent: None,
+            stroke_enabled: None,
+            preset_id: None,
+            transform: None,
+            blend: None,
+            background: None,
+            glow: None,
+            shadow: None,
+            curve: None,
             rich_text: None,
         }
     }
@@ -297,6 +338,45 @@ impl RankingHeaderStyle {
                 "title_style.stroke_width must be between 0 and 12 (got {})",
                 self.stroke_width
             )));
+        }
+        if let Some(letter_spacing) = self.letter_spacing_px
+            && !(-4..=24).contains(&letter_spacing)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.letter_spacing_px must be between -4 and 24 (got {letter_spacing})"
+            )));
+        }
+        if let Some(line_height) = self.line_height_percent
+            && !(80..=220).contains(&line_height)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.line_height_percent must be between 80 and 220 (got {line_height})"
+            )));
+        }
+        if let Some(ref preset_id) = self.preset_id
+            && preset_id.chars().count() > 48
+        {
+            return Err(AppError::Validation(
+                "title_style.preset_id cannot exceed 48 characters".to_string(),
+            ));
+        }
+        if let Some(ref transform) = self.transform {
+            transform.validate()?;
+        }
+        if let Some(ref blend) = self.blend {
+            blend.validate()?;
+        }
+        if let Some(ref background) = self.background {
+            background.validate()?;
+        }
+        if let Some(ref glow) = self.glow {
+            glow.validate()?;
+        }
+        if let Some(ref shadow) = self.shadow {
+            shadow.validate()?;
+        }
+        if let Some(ref curve) = self.curve {
+            curve.validate()?;
         }
         if let Some(ref rich_text) = self.rich_text {
             rich_text.validate()?;
@@ -760,7 +840,349 @@ impl Default for RankNumberAppearance {
     }
 }
 
-/// Independent per-slot clip label typography & positioning (Video Title / Clip Label tab).
+/// Optional text-object transform (scale, uniform scale, rotation) strictly for the Clip Label.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipTextTransform {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_percent: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_x_percent: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_y_percent: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uniform_scale: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_deg: Option<i32>,
+}
+
+impl ClipTextTransform {
+    pub fn validate(&self) -> AppResult<()> {
+        for (name, val) in [
+            ("title_style.transform.scale_percent", self.scale_percent),
+            (
+                "title_style.transform.scale_x_percent",
+                self.scale_x_percent,
+            ),
+            (
+                "title_style.transform.scale_y_percent",
+                self.scale_y_percent,
+            ),
+        ] {
+            if let Some(v) = val
+                && !(25..=300).contains(&v)
+            {
+                return Err(AppError::Validation(format!(
+                    "{name} must be between 25 and 300 (got {v})"
+                )));
+            }
+        }
+        if let Some(rot) = self.rotation_deg
+            && !(-180..=180).contains(&rot)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.transform.rotation_deg must be between -180 and 180 (got {rot})"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Optional text blend mode & opacity (strictly CSS/FFmpeg-supported modes).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipTextBlend {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<i32>,
+}
+
+impl ClipTextBlend {
+    pub fn validate(&self) -> AppResult<()> {
+        if let Some(ref mode) = self.mode
+            && !ALLOWED_TEXT_BLEND_MODES.contains(&mode.as_str())
+        {
+            return Err(AppError::Validation(format!(
+                "Unsupported title_style.blend.mode '{mode}'"
+            )));
+        }
+        if let Some(opacity) = self.opacity
+            && !(0..=100).contains(&opacity)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.blend.opacity must be between 0 and 100 (got {opacity})"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Unified text bubble / background styling shared between Bubble tab and Effects -> Background.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipTextBackground {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_radius_px: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padding_x_px: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padding_y_px: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_x_px: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_y_px: Option<i32>,
+}
+
+impl ClipTextBackground {
+    pub fn validate(&self) -> AppResult<()> {
+        if let Some(ref style) = self.style
+            && !ALLOWED_TEXT_BACKGROUND_STYLES.contains(&style.as_str())
+        {
+            return Err(AppError::Validation(format!(
+                "Unsupported title_style.background.style '{style}'"
+            )));
+        }
+        if let Some(ref color) = self.color {
+            validate_hex_color("title_style.background.color", color)?;
+        }
+        if let Some(opacity) = self.opacity
+            && !(0..=100).contains(&opacity)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.background.opacity must be between 0 and 100 (got {opacity})"
+            )));
+        }
+        if let Some(radius) = self.corner_radius_px
+            && !(0..=64).contains(&radius)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.background.corner_radius_px must be between 0 and 64 (got {radius})"
+            )));
+        }
+        for (name, val) in [
+            ("title_style.background.padding_x_px", self.padding_x_px),
+            ("title_style.background.padding_y_px", self.padding_y_px),
+        ] {
+            if let Some(v) = val
+                && !(0..=80).contains(&v)
+            {
+                return Err(AppError::Validation(format!(
+                    "{name} must be between 0 and 80 (got {v})"
+                )));
+            }
+        }
+        for (name, val) in [
+            ("title_style.background.offset_x_px", self.offset_x_px),
+            ("title_style.background.offset_y_px", self.offset_y_px),
+        ] {
+            if let Some(v) = val
+                && !(-100..=100).contains(&v)
+            {
+                return Err(AppError::Validation(format!(
+                    "{name} must be between -100 and 100 (got {v})"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Independent text glow effect.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipTextGlow {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_px: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_x_px: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_y_px: Option<i32>,
+}
+
+impl ClipTextGlow {
+    pub fn validate(&self) -> AppResult<()> {
+        if let Some(ref preset) = self.preset
+            && !ALLOWED_TEXT_GLOW_PRESETS.contains(&preset.as_str())
+        {
+            return Err(AppError::Validation(format!(
+                "Unsupported title_style.glow.preset '{preset}'"
+            )));
+        }
+        if let Some(ref color) = self.color {
+            validate_hex_color("title_style.glow.color", color)?;
+        }
+        if let Some(intensity) = self.intensity
+            && !(0..=100).contains(&intensity)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.glow.intensity must be between 0 and 100 (got {intensity})"
+            )));
+        }
+        if let Some(range) = self.range_px
+            && !(0..=60).contains(&range)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.glow.range_px must be between 0 and 60 (got {range})"
+            )));
+        }
+        for (name, val) in [
+            ("title_style.glow.offset_x_px", self.offset_x_px),
+            ("title_style.glow.offset_y_px", self.offset_y_px),
+        ] {
+            if let Some(v) = val
+                && !(-40..=40).contains(&v)
+            {
+                return Err(AppError::Validation(format!(
+                    "{name} must be between -40 and 40 (got {v})"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Independent text drop shadow effect.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipTextShadow {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blur_px: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance_px: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle_deg: Option<i32>,
+}
+
+impl ClipTextShadow {
+    pub fn validate(&self) -> AppResult<()> {
+        if let Some(ref color) = self.color {
+            validate_hex_color("title_style.shadow.color", color)?;
+        }
+        if let Some(opacity) = self.opacity
+            && !(0..=100).contains(&opacity)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.shadow.opacity must be between 0 and 100 (got {opacity})"
+            )));
+        }
+        if let Some(blur) = self.blur_px
+            && !(0..=40).contains(&blur)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.shadow.blur_px must be between 0 and 40 (got {blur})"
+            )));
+        }
+        if let Some(dist) = self.distance_px
+            && !(0..=40).contains(&dist)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.shadow.distance_px must be between 0 and 40 (got {dist})"
+            )));
+        }
+        if let Some(angle) = self.angle_deg
+            && !(-180..=180).contains(&angle)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.shadow.angle_deg must be between -180 and 180 (got {angle})"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// SVG-backed curved text configuration shared with Preview and future SVG export.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipTextCurve {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength_deg: Option<i32>,
+}
+
+impl ClipTextCurve {
+    pub fn validate(&self) -> AppResult<()> {
+        if let Some(ref style) = self.style
+            && !ALLOWED_TEXT_CURVE_STYLES.contains(&style.as_str())
+        {
+            return Err(AppError::Validation(format!(
+                "Unsupported title_style.curve.style '{style}'"
+            )));
+        }
+        if let Some(strength) = self.strength_deg
+            && !(-120..=120).contains(&strength)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.curve.strength_deg must be between -120 and 120 (got {strength})"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Optional per-clip foreground video/image transform (scale, uniform scale, rotation).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipVideoTransform {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_percent: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_x_percent: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_y_percent: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uniform_scale: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_deg: Option<i32>,
+}
+
+impl ClipVideoTransform {
+    pub fn validate(&self) -> AppResult<()> {
+        for (name, val) in [
+            ("video_transform.scale_percent", self.scale_percent),
+            ("video_transform.scale_x_percent", self.scale_x_percent),
+            ("video_transform.scale_y_percent", self.scale_y_percent),
+        ] {
+            if let Some(v) = val
+                && !(25..=300).contains(&v)
+            {
+                return Err(AppError::Validation(format!(
+                    "{name} must be between 25 and 300 (got {v})"
+                )));
+            }
+        }
+        if let Some(rot) = self.rotation_deg
+            && !(-180..=180).contains(&rot)
+        {
+            return Err(AppError::Validation(format!(
+                "video_transform.rotation_deg must be between -180 and 180 (got {rot})"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Independent per-slot clip label typography, effects & positioning (Video Title / Clip Label tab).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipTitleStyle {
     #[serde(default = "default_true")]
@@ -777,6 +1199,14 @@ pub struct ClipTitleStyle {
     pub bold: bool,
     #[serde(default)]
     pub italic: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_spacing_px: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height_percent: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_enabled: Option<bool>,
     #[serde(default = "default_stroke_color")]
     pub stroke_color: String,
     #[serde(default = "default_stroke_width")]
@@ -785,6 +1215,20 @@ pub struct ClipTitleStyle {
     pub x_percent: i32,
     #[serde(default = "default_clip_title_y_percent")]
     pub y_percent: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<ClipTextTransform>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<ClipTextBlend>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<ClipTextBackground>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<ClipTextGlow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<ClipTextShadow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<ClipTextCurve>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rich_text: Option<RichTextDocument>,
 }
@@ -799,10 +1243,21 @@ impl Default for ClipTitleStyle {
             font_size: default_title_font_size(),
             bold: true,
             italic: false,
+            underline: None,
+            letter_spacing_px: None,
+            line_height_percent: None,
+            stroke_enabled: None,
             stroke_color: default_stroke_color(),
             stroke_width: default_stroke_width(),
             x_percent: default_clip_title_x_percent(),
             y_percent: default_clip_title_y_percent(),
+            preset_id: None,
+            transform: None,
+            blend: None,
+            background: None,
+            glow: None,
+            shadow: None,
+            curve: None,
             rich_text: None,
         }
     }
@@ -815,6 +1270,12 @@ pub struct ClipAnimationTransition {
     pub enter_animation: String,
     #[serde(default = "default_none_preset")]
     pub transition_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_duration_ms: Option<i32>,
 }
 
 impl Default for ClipAnimationTransition {
@@ -822,6 +1283,9 @@ impl Default for ClipAnimationTransition {
         Self {
             enter_animation: default_none_preset(),
             transition_kind: default_none_preset(),
+            duration_ms: None,
+            delay_ms: None,
+            transition_duration_ms: None,
         }
     }
 }
@@ -836,6 +1300,8 @@ pub struct RankingClipProperties {
     pub schema_version: u32,
     #[serde(default)]
     pub position: ClipPositionOffsets,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_transform: Option<ClipVideoTransform>,
     #[serde(default)]
     pub number_appearance: RankNumberAppearance,
     #[serde(default)]
@@ -857,6 +1323,7 @@ impl Default for RankingClipProperties {
         Self {
             schema_version: RANKING_CLIP_PROPERTIES_SCHEMA_VERSION,
             position: ClipPositionOffsets::default(),
+            video_transform: None,
             number_appearance: RankNumberAppearance::default(),
             title_style: ClipTitleStyle::default(),
             background_override: None,
@@ -888,6 +1355,10 @@ impl RankingClipProperties {
                     "{edge} must be between -100 and 100 (got {value})"
                 )));
             }
+        }
+
+        if let Some(ref video_transform) = self.video_transform {
+            video_transform.validate()?;
         }
 
         if let Some(ref label) = self.number_appearance.label_override
@@ -980,6 +1451,46 @@ impl RankingClipProperties {
                 self.title_style.y_percent
             )));
         }
+        if let Some(spacing) = self.title_style.letter_spacing_px
+            && !(-4..=24).contains(&spacing)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.letter_spacing_px must be between -4 and 24 (got {spacing})"
+            )));
+        }
+        if let Some(lh) = self.title_style.line_height_percent
+            && !(80..=220).contains(&lh)
+        {
+            return Err(AppError::Validation(format!(
+                "title_style.line_height_percent must be between 80 and 220 (got {lh})"
+            )));
+        }
+        if let Some(ref preset_id) = self.title_style.preset_id
+            && (preset_id.chars().count() > 48 || preset_id.chars().any(char::is_control))
+        {
+            return Err(AppError::Validation(
+                "title_style.preset_id must be 48 chars or fewer without control characters"
+                    .to_string(),
+            ));
+        }
+        if let Some(ref transform) = self.title_style.transform {
+            transform.validate()?;
+        }
+        if let Some(ref blend) = self.title_style.blend {
+            blend.validate()?;
+        }
+        if let Some(ref bg) = self.title_style.background {
+            bg.validate()?;
+        }
+        if let Some(ref glow) = self.title_style.glow {
+            glow.validate()?;
+        }
+        if let Some(ref shadow) = self.title_style.shadow {
+            shadow.validate()?;
+        }
+        if let Some(ref curve) = self.title_style.curve {
+            curve.validate()?;
+        }
         if let Some(ref rich_text) = self.title_style.rich_text {
             rich_text.validate()?;
         }
@@ -994,6 +1505,27 @@ impl RankingClipProperties {
             return Err(AppError::Validation(format!(
                 "Unsupported transition_kind '{}'",
                 self.animation_transition.transition_kind
+            )));
+        }
+        if let Some(dur) = self.animation_transition.duration_ms
+            && !(100..=2000).contains(&dur)
+        {
+            return Err(AppError::Validation(format!(
+                "animation_transition.duration_ms must be between 100 and 2000 (got {dur})"
+            )));
+        }
+        if let Some(delay) = self.animation_transition.delay_ms
+            && !(0..=2000).contains(&delay)
+        {
+            return Err(AppError::Validation(format!(
+                "animation_transition.delay_ms must be between 0 and 2000 (got {delay})"
+            )));
+        }
+        if let Some(tdur) = self.animation_transition.transition_duration_ms
+            && !(100..=2000).contains(&tdur)
+        {
+            return Err(AppError::Validation(format!(
+                "animation_transition.transition_duration_ms must be between 100 and 2000 (got {tdur})"
             )));
         }
 

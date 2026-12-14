@@ -5,17 +5,26 @@ import {
   DEFAULT_PROJECT_SETTINGS,
   DEFAULT_RANKING_CLIP_PROPERTIES,
   DEFAULT_RANKING_HEADER_STYLE,
+  ENTER_ANIMATION_PRESETS,
   HEADER_ALIGNMENT_OPTIONS,
   HEADER_FONT_FAMILY_OPTIONS,
   ProjectSettingsSchema,
   RankingHeaderStyleSchema,
+  TEXT_BACKGROUND_STYLE_OPTIONS,
+  TEXT_BLEND_MODE_OPTIONS,
+  TEXT_CURVE_STYLE_OPTIONS,
+  TEXT_GLOW_PRESET_OPTIONS,
+  TRANSITION_KIND_PRESETS,
   VERTICAL_ALIGNMENT_OPTIONS,
   type ActiveHighlightMode,
   type BackgroundFillMode,
   type BackgroundMode,
   type CanvasBackgroundSettings,
+  type ClipAnimationTransition,
   type ClipBackgroundOverride,
   type ClipPositionOffsets,
+  type ClipTitleStyle,
+  type ClipVideoTransform,
   type HeaderAlignment,
   type HeaderFontFamily,
   type ProjectSettings,
@@ -25,6 +34,10 @@ import {
   type RankingNumberGlobalSettings,
   type RankingNumberPanelLayout,
   type RichTextDocument,
+  type TextBackgroundStyle,
+  type TextBlendMode,
+  type TextCurveStyle,
+  type TextGlowPreset,
   type VerticalAlignment,
 } from "../schemas/ranking";
 import {
@@ -122,9 +135,20 @@ export interface ResolvedRankingHeaderBar {
   fontSizePx: number;
   bold: boolean;
   italic: boolean;
+  underline: boolean;
+  letterSpacingPx: number;
+  lineHeightPercent: number;
   textColor: string;
+  strokeEnabled: boolean;
   strokeColor: string;
   strokeWidthPx: number;
+  presetId: string | null;
+  transform: ResolvedTextTransform;
+  blend: ResolvedTextBlend;
+  background: ResolvedTextBackground;
+  glow: ResolvedTextGlow;
+  shadow: ResolvedTextShadow;
+  curve: ResolvedTextCurve;
 }
 
 export interface CompositionRankSlotInput {
@@ -200,6 +224,77 @@ export interface CompositionActiveClipInput {
   properties: RankingClipProperties;
 }
 
+export interface ResolvedTextTransform {
+  scalePercent: number;
+  scaleXPercent: number;
+  scaleYPercent: number;
+  uniformScale: boolean;
+  rotationDeg: number;
+}
+
+export interface ResolvedTextBlend {
+  enabled: boolean;
+  mode: TextBlendMode;
+  opacity: number;
+}
+
+export interface ResolvedTextBackground {
+  enabled: boolean;
+  style: TextBackgroundStyle;
+  color: string;
+  opacity: number;
+  backgroundRgba: string;
+  cornerRadiusPx: number;
+  paddingXPx: number;
+  paddingYPx: number;
+  offsetXPx: number;
+  offsetYPx: number;
+}
+
+export interface ResolvedTextGlow {
+  enabled: boolean;
+  preset: TextGlowPreset;
+  color: string;
+  intensity: number;
+  rangePx: number;
+  offsetXPx: number;
+  offsetYPx: number;
+}
+
+export interface ResolvedTextShadow {
+  enabled: boolean;
+  color: string;
+  opacity: number;
+  blurPx: number;
+  distancePx: number;
+  angleDeg: number;
+  offsetXPx: number;
+  offsetYPx: number;
+  shadowRgba: string;
+}
+
+export interface ResolvedTextCurve {
+  enabled: boolean;
+  style: TextCurveStyle;
+  strengthDeg: number;
+}
+
+export interface ResolvedVideoTransform {
+  scalePercent: number;
+  scaleXPercent: number;
+  scaleYPercent: number;
+  uniformScale: boolean;
+  rotationDeg: number;
+}
+
+export interface ResolvedClipAnimationTransition {
+  enterAnimation: (typeof ENTER_ANIMATION_PRESETS)[number];
+  durationMs: number;
+  delayMs: number;
+  transitionKind: (typeof TRANSITION_KIND_PRESETS)[number];
+  transitionDurationMs: number;
+}
+
 export interface ResolvedActiveClipLabel {
   visible: boolean;
   clipId: string | null;
@@ -215,8 +310,19 @@ export interface ResolvedActiveClipLabel {
   fontSizePx: number;
   bold: boolean;
   italic: boolean;
+  underline: boolean;
+  letterSpacingPx: number;
+  lineHeightPercent: number;
+  strokeEnabled: boolean;
   strokeColor: string;
   strokeWidthPx: number;
+  presetId: string | null;
+  transform: ResolvedTextTransform;
+  blend: ResolvedTextBlend;
+  background: ResolvedTextBackground;
+  glow: ResolvedTextGlow;
+  shadow: ResolvedTextShadow;
+  curve: ResolvedTextCurve;
 }
 
 export interface ResolveRankingFrameCompositionInput {
@@ -241,6 +347,10 @@ export interface ResolvedRankingFrameComposition {
   /** Resolved canvas background effect settings (`blurred` | `solid` | `original`, calibrated blur sigma, fill mode). */
   canvasBackground: ResolvedCanvasBackground;
   videoViewport: PreviewMediaBoxStyle;
+  /** Resolved per-clip foreground scale & rotation transform (independent of global video height). */
+  videoTransform: ResolvedVideoTransform;
+  /** Resolved per-clip entrance animation & transition metadata. */
+  clipAnimation: ResolvedClipAnimationTransition;
   headerBar: ResolvedRankingHeaderBar;
   /** Independent Ranking Number layer generated from ALL configured slots (`1..N`) with global panel geometry & inheritance. */
   rankNumberLayer: ResolvedRankingNumberLayer;
@@ -378,6 +488,12 @@ export function normalizeRankingHeaderStyle(
     height_percent: clampInt(merged.height_percent, 5, 40, 10),
     corner_radius_px: clampInt(merged.corner_radius_px, 0, 32, 0),
     font_size: clampInt(merged.font_size, 14, 96, 28),
+    ...(merged.letter_spacing_px !== undefined
+      ? { letter_spacing_px: clampInt(merged.letter_spacing_px, -4, 24, 0) }
+      : {}),
+    ...(merged.line_height_percent !== undefined
+      ? { line_height_percent: clampInt(merged.line_height_percent, 80, 220, 120) }
+      : {}),
     text_color: sanitizePreviewHexColor(
       merged.text_color,
       DEFAULT_RANKING_HEADER_STYLE.text_color,
@@ -820,6 +936,117 @@ export function computeDefaultRankNumberYPercent(
   return Math.max(18, Math.min(86, startY + safeIndex * step));
 }
 
+function resolveSharedTextEffects(style: {
+  stroke_enabled?: boolean | undefined;
+  stroke_width: number;
+  transform?: ClipTitleStyle["transform"];
+  blend?: ClipTitleStyle["blend"];
+  background?: ClipTitleStyle["background"];
+  glow?: ClipTitleStyle["glow"];
+  shadow?: ClipTitleStyle["shadow"];
+  curve?: ClipTitleStyle["curve"];
+}) {
+  const rawStrokeWidth = clampInt(style.stroke_width, 0, 12, 2);
+  const strokeEnabled =
+    style.stroke_enabled !== undefined ? style.stroke_enabled : rawStrokeWidth > 0;
+  const effectiveStrokeWidth = strokeEnabled ? rawStrokeWidth : 0;
+
+  const uniformScale = style.transform?.uniform_scale ?? true;
+  const scalePercent = clampInt(style.transform?.scale_percent ?? 100, 25, 300, 100);
+  const transform: ResolvedTextTransform = {
+    scalePercent,
+    scaleXPercent: uniformScale
+      ? scalePercent
+      : clampInt(style.transform?.scale_x_percent ?? scalePercent, 25, 300, scalePercent),
+    scaleYPercent: uniformScale
+      ? scalePercent
+      : clampInt(style.transform?.scale_y_percent ?? scalePercent, 25, 300, scalePercent),
+    uniformScale,
+    rotationDeg: clampInt(style.transform?.rotation_deg ?? 0, -180, 180, 0),
+  };
+
+  const blendMode =
+    style.blend?.mode && TEXT_BLEND_MODE_OPTIONS.includes(style.blend.mode)
+      ? style.blend.mode
+      : "normal";
+  const blend: ResolvedTextBlend = {
+    enabled: Boolean(style.blend?.enabled),
+    mode: blendMode,
+    opacity: clampInt(style.blend?.opacity ?? 100, 0, 100, 100),
+  };
+
+  const bgStyle =
+    style.background?.style && TEXT_BACKGROUND_STYLE_OPTIONS.includes(style.background.style)
+      ? style.background.style
+      : "box";
+  const bgColor = sanitizePreviewHexColor(style.background?.color ?? "#000000", "#000000");
+  const bgOpacity = clampInt(style.background?.opacity ?? 85, 0, 100, 85);
+  const background: ResolvedTextBackground = {
+    enabled: Boolean(style.background?.enabled),
+    style: bgStyle,
+    color: bgColor,
+    opacity: bgOpacity,
+    backgroundRgba: hexColorToRgba(bgColor, bgOpacity),
+    cornerRadiusPx: clampInt(style.background?.corner_radius_px ?? 8, 0, 64, 8),
+    paddingXPx: clampInt(style.background?.padding_x_px ?? 12, 0, 80, 12),
+    paddingYPx: clampInt(style.background?.padding_y_px ?? 6, 0, 80, 6),
+    offsetXPx: clampInt(style.background?.offset_x_px ?? 0, -100, 100, 0),
+    offsetYPx: clampInt(style.background?.offset_y_px ?? 0, -100, 100, 0),
+  };
+
+  const glowPreset =
+    style.glow?.preset && TEXT_GLOW_PRESET_OPTIONS.includes(style.glow.preset)
+      ? style.glow.preset
+      : "soft";
+  const glow: ResolvedTextGlow = {
+    enabled: Boolean(style.glow?.enabled),
+    preset: glowPreset,
+    color: sanitizePreviewHexColor(style.glow?.color ?? "#FFFFFF", "#FFFFFF"),
+    intensity: clampInt(style.glow?.intensity ?? 50, 0, 100, 50),
+    rangePx: clampInt(style.glow?.range_px ?? 20, 0, 60, 20),
+    offsetXPx: clampInt(style.glow?.offset_x_px ?? 0, -40, 40, 0),
+    offsetYPx: clampInt(style.glow?.offset_y_px ?? 0, -40, 40, 0),
+  };
+
+  const shadowColor = sanitizePreviewHexColor(style.shadow?.color ?? "#000000", "#000000");
+  const shadowOpacity = clampInt(style.shadow?.opacity ?? 90, 0, 100, 90);
+  const shadowDistance = clampInt(style.shadow?.distance_px ?? 5, 0, 40, 5);
+  const shadowAngle = clampInt(style.shadow?.angle_deg ?? -45, -180, 180, -45);
+  const rad = (shadowAngle * Math.PI) / 180;
+  const shadow: ResolvedTextShadow = {
+    enabled: Boolean(style.shadow?.enabled),
+    color: shadowColor,
+    opacity: shadowOpacity,
+    blurPx: clampInt(style.shadow?.blur_px ?? 8, 0, 40, 8),
+    distancePx: shadowDistance,
+    angleDeg: shadowAngle,
+    offsetXPx: Number((Math.cos(rad) * shadowDistance).toFixed(2)),
+    offsetYPx: Number((-Math.sin(rad) * shadowDistance).toFixed(2)),
+    shadowRgba: hexColorToRgba(shadowColor, shadowOpacity),
+  };
+
+  const curveStyle =
+    style.curve?.style && TEXT_CURVE_STYLE_OPTIONS.includes(style.curve.style)
+      ? style.curve.style
+      : "arc_up";
+  const curve: ResolvedTextCurve = {
+    enabled: Boolean(style.curve?.enabled),
+    style: curveStyle,
+    strengthDeg: clampInt(style.curve?.strength_deg ?? 45, -120, 120, 45),
+  };
+
+  return {
+    strokeEnabled,
+    effectiveStrokeWidth,
+    transform,
+    blend,
+    background,
+    glow,
+    shadow,
+    curve,
+  };
+}
+
 /**
  * Resolves the configurable Ranking Header Bar overlay strictly from `rankingTitle`
  * and `RankingHeaderStyle` (never reading project name and never modifying video geometry).
@@ -835,6 +1062,7 @@ export function resolveRankingHeaderBar(
   const trimmedTitle = rankingTitle.trim();
   const richText = resolveRichTextDocument(normalized.rich_text, rankingTitle);
   const leftPercent = Number((normalized.x_percent - normalized.width_percent / 2).toFixed(4));
+  const effects = resolveSharedTextEffects(normalized);
 
   return {
     visible: normalized.enabled && !isRichTextEmpty(richText),
@@ -857,9 +1085,20 @@ export function resolveRankingHeaderBar(
     fontSizePx: normalized.font_size,
     bold: normalized.bold,
     italic: normalized.italic,
+    underline: Boolean(normalized.underline),
+    letterSpacingPx: clampInt(normalized.letter_spacing_px ?? 0, -4, 24, 0),
+    lineHeightPercent: clampInt(normalized.line_height_percent ?? 120, 80, 220, 120),
     textColor: normalized.text_color,
+    strokeEnabled: effects.strokeEnabled,
     strokeColor: normalized.stroke_color,
-    strokeWidthPx: normalized.stroke_width,
+    strokeWidthPx: effects.effectiveStrokeWidth,
+    presetId: normalized.preset_id ?? null,
+    transform: effects.transform,
+    blend: effects.blend,
+    background: effects.background,
+    glow: effects.glow,
+    shadow: effects.shadow,
+    curve: effects.curve,
   };
 }
 
@@ -1026,6 +1265,102 @@ export function resolvePersistentRankNumbers(
  *   and never affects the independent ranking-number layer.
  * - Non-active slots never produce a visible clip label.
  */
+const DEFAULT_RESOLVED_TEXT_TRANSFORM: ResolvedTextTransform = {
+  scalePercent: 100,
+  scaleXPercent: 100,
+  scaleYPercent: 100,
+  uniformScale: true,
+  rotationDeg: 0,
+};
+
+const DEFAULT_RESOLVED_TEXT_BLEND: ResolvedTextBlend = {
+  enabled: false,
+  mode: "normal",
+  opacity: 100,
+};
+
+const DEFAULT_RESOLVED_TEXT_BACKGROUND: ResolvedTextBackground = {
+  enabled: false,
+  style: "box",
+  color: "#000000",
+  opacity: 85,
+  backgroundRgba: hexColorToRgba("#000000", 85),
+  cornerRadiusPx: 8,
+  paddingXPx: 12,
+  paddingYPx: 6,
+  offsetXPx: 0,
+  offsetYPx: 0,
+};
+
+const DEFAULT_RESOLVED_TEXT_GLOW: ResolvedTextGlow = {
+  enabled: false,
+  preset: "soft",
+  color: "#FFFFFF",
+  intensity: 50,
+  rangePx: 20,
+  offsetXPx: 0,
+  offsetYPx: 0,
+};
+
+const DEFAULT_RESOLVED_TEXT_SHADOW: ResolvedTextShadow = {
+  enabled: false,
+  color: "#000000",
+  opacity: 90,
+  blurPx: 8,
+  distancePx: 5,
+  angleDeg: -45,
+  offsetXPx: 4,
+  offsetYPx: 4,
+  shadowRgba: hexColorToRgba("#000000", 90),
+};
+
+const DEFAULT_RESOLVED_TEXT_CURVE: ResolvedTextCurve = {
+  enabled: false,
+  style: "arc_up",
+  strengthDeg: 45,
+};
+
+export function resolveClipVideoTransform(
+  transform?: ClipVideoTransform | null,
+): ResolvedVideoTransform {
+  const uniformScale = transform?.uniform_scale ?? true;
+  const scalePercent = clampInt(transform?.scale_percent ?? 100, 25, 300, 100);
+  const scaleXPercent = uniformScale
+    ? scalePercent
+    : clampInt(transform?.scale_x_percent ?? scalePercent, 25, 300, scalePercent);
+  const scaleYPercent = uniformScale
+    ? scalePercent
+    : clampInt(transform?.scale_y_percent ?? scalePercent, 25, 300, scalePercent);
+  const rotationDeg = clampInt(transform?.rotation_deg ?? 0, -180, 180, 0);
+  return {
+    scalePercent,
+    scaleXPercent,
+    scaleYPercent,
+    uniformScale,
+    rotationDeg,
+  };
+}
+
+export function resolveClipAnimationTransition(
+  anim?: ClipAnimationTransition | null,
+): ResolvedClipAnimationTransition {
+  const enterAnimation =
+    anim && ENTER_ANIMATION_PRESETS.includes(anim.enter_animation)
+      ? anim.enter_animation
+      : "none";
+  const transitionKind =
+    anim && TRANSITION_KIND_PRESETS.includes(anim.transition_kind)
+      ? anim.transition_kind
+      : "none";
+  return {
+    enterAnimation,
+    durationMs: clampInt(anim?.duration_ms ?? 450, 100, 2000, 450),
+    delayMs: clampInt(anim?.delay_ms ?? 0, 0, 2000, 0),
+    transitionKind,
+    transitionDurationMs: clampInt(anim?.transition_duration_ms ?? 400, 100, 2000, 400),
+  };
+}
+
 export function resolveActiveClipLabel(
   activeClip: CompositionActiveClipInput | null,
 ): ResolvedActiveClipLabel {
@@ -1045,8 +1380,19 @@ export function resolveActiveClipLabel(
       fontSizePx: DEFAULT_RANKING_CLIP_PROPERTIES.title_style.font_size,
       bold: true,
       italic: false,
+      underline: false,
+      letterSpacingPx: 0,
+      lineHeightPercent: 120,
+      strokeEnabled: true,
       strokeColor: "#000000",
       strokeWidthPx: 2,
+      presetId: null,
+      transform: DEFAULT_RESOLVED_TEXT_TRANSFORM,
+      blend: DEFAULT_RESOLVED_TEXT_BLEND,
+      background: DEFAULT_RESOLVED_TEXT_BACKGROUND,
+      glow: DEFAULT_RESOLVED_TEXT_GLOW,
+      shadow: DEFAULT_RESOLVED_TEXT_SHADOW,
+      curve: DEFAULT_RESOLVED_TEXT_CURVE,
     };
   }
 
@@ -1069,6 +1415,8 @@ export function resolveActiveClipLabel(
     : DEFAULT_RANKING_CLIP_PROPERTIES.title_style.alignment;
   const enabled = style.enabled !== false;
 
+  const effects = resolveSharedTextEffects(style);
+
   return {
     visible: enabled && !isRichTextEmpty(richText),
     clipId: activeClip.clipId,
@@ -1084,8 +1432,19 @@ export function resolveActiveClipLabel(
     fontSizePx: clampInt(style.font_size, 12, 120, 28),
     bold: Boolean(style.bold),
     italic: Boolean(style.italic),
+    underline: Boolean(style.underline),
+    letterSpacingPx: clampInt(style.letter_spacing_px ?? 0, -4, 24, 0),
+    lineHeightPercent: clampInt(style.line_height_percent ?? 120, 80, 220, 120),
+    strokeEnabled: effects.strokeEnabled,
     strokeColor: sanitizePreviewHexColor(style.stroke_color, "#000000"),
-    strokeWidthPx: clampInt(style.stroke_width, 0, 12, 2),
+    strokeWidthPx: effects.effectiveStrokeWidth,
+    presetId: style.preset_id ?? null,
+    transform: effects.transform,
+    blend: effects.blend,
+    background: effects.background,
+    glow: effects.glow,
+    shadow: effects.shadow,
+    curve: effects.curve,
   };
 }
 
@@ -1169,6 +1528,10 @@ export function resolveRankingFrameComposition(
     videoViewport: computePreviewMediaBoxStyle(
       input.videoHeightPercent,
       input.activeClip?.properties.position ?? DEFAULT_RANKING_CLIP_PROPERTIES.position,
+    ),
+    videoTransform: resolveClipVideoTransform(input.activeClip?.properties.video_transform),
+    clipAnimation: resolveClipAnimationTransition(
+      input.activeClip?.properties.animation_transition,
     ),
     headerBar: resolveRankingHeaderBar(input.rankingTitle, input.headerStyle),
     rankNumberLayer,

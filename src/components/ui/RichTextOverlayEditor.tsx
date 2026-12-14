@@ -511,6 +511,7 @@ export function RichTextOverlayEditor({
                 const runColor = run.style?.color ?? baseStyle.color;
                 const runBold = run.style?.bold ?? baseStyle.bold;
                 const runItalic = run.style?.italic ?? baseStyle.italic;
+                const runUnderline = run.style?.underline ?? Boolean(baseStyle.underline);
                 const runFontFamily = run.style?.font_family ?? baseStyle.fontFamily;
                 const runFontSize = run.style?.font_size;
                 // Keep editor legible while visually reflecting relative run font-size overrides
@@ -526,6 +527,7 @@ export function RichTextOverlayEditor({
                       color: runColor,
                       fontWeight: runBold ? 800 : 500,
                       fontStyle: runItalic ? "italic" : "normal",
+                      textDecoration: runUnderline ? "underline" : "none",
                       fontFamily: HEADER_FONT_STACKS[runFontFamily],
                       fontSize: editorRunSize,
                     }}

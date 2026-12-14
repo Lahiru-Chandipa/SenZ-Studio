@@ -15,7 +15,8 @@ export interface NumericStepperProps {
   onCommit?: (next: number) => void;
 }
 
-const INTEGER_INPUT_RE = /^\d*$/;
+const UNSIGNED_INTEGER_INPUT_RE = /^\d*$/;
+const SIGNED_INTEGER_INPUT_RE = /^-?\d*$/;
 
 function clampValue(raw: number, min: number, max: number): number {
   if (!Number.isFinite(raw)) {
@@ -67,7 +68,7 @@ export function NumericStepper({
   const commitDraft = () => {
     isEditingRef.current = false;
     const trimmed = draftText.trim();
-    if (trimmed.length === 0) {
+    if (trimmed.length === 0 || trimmed === "-") {
       setDraftText(String(safeValue));
       return;
     }
@@ -119,12 +120,13 @@ export function NumericStepper({
           }}
           onChange={(event) => {
             const raw = event.target.value;
-            if (!INTEGER_INPUT_RE.test(raw)) {
+            const pattern = min < 0 ? SIGNED_INTEGER_INPUT_RE : UNSIGNED_INTEGER_INPUT_RE;
+            if (!pattern.test(raw)) {
               return;
             }
             isEditingRef.current = true;
             setDraftText(raw);
-            if (raw.length === 0) {
+            if (raw.length === 0 || raw === "-") {
               return;
             }
             const parsed = Number.parseInt(raw, 10);

@@ -26,6 +26,7 @@ export interface RichTextBaseStyle {
   color: string;
   bold: boolean;
   italic: boolean;
+  underline?: boolean;
   fontSizePx: number;
   fontFamily: HeaderFontFamily;
 }
@@ -48,6 +49,9 @@ function sanitizeRunStyle(style?: RichTextRunStyle | null): RichTextRunStyle | u
   }
   if (typeof style.italic === "boolean") {
     clean.italic = style.italic;
+  }
+  if (typeof style.underline === "boolean") {
+    clean.underline = style.underline;
   }
   if (typeof style.font_size === "number" && Number.isFinite(style.font_size)) {
     clean.font_size = Math.max(12, Math.min(120, Math.round(style.font_size)));
@@ -77,6 +81,7 @@ export function areRunStylesEqual(
     sa.color === sb.color &&
     sa.bold === sb.bold &&
     sa.italic === sb.italic &&
+    sa.underline === sb.underline &&
     sa.font_size === sb.font_size &&
     sa.font_family === sb.font_family
   );
@@ -545,6 +550,7 @@ export function getSelectionStyleSummary(
       color: caretStyle?.color ?? baseStyle.color,
       bold: caretStyle?.bold ?? baseStyle.bold,
       italic: caretStyle?.italic ?? baseStyle.italic,
+      underline: caretStyle?.underline ?? Boolean(baseStyle.underline),
       fontSizePx: caretStyle?.font_size ?? baseStyle.fontSizePx,
       fontFamily: caretStyle?.font_family ?? baseStyle.fontFamily,
     };
@@ -570,9 +576,90 @@ export function getSelectionStyleSummary(
     color: first?.color ?? baseStyle.color,
     bold: first?.bold ?? baseStyle.bold,
     italic: first?.italic ?? baseStyle.italic,
+    underline: first?.underline ?? Boolean(baseStyle.underline),
     fontSizePx: first?.font_size ?? baseStyle.fontSizePx,
     fontFamily: first?.font_family ?? baseStyle.fontFamily,
   };
+}
+
+export type TextCaseMode = "uppercase" | "lowercase" | "title";
+
+function transformTextCase(
+  text: string,
+  mode: TextCaseMode,
+  prevCharWasWord: boolean,
+): { text: string; endsWithWord: boolean } {
+  if (mode === "uppercase") {
+    return { text: text.toUpperCase(), endsWithWord: /\p{L}|\p{N}$/u.test(text) };
+  }
+  if (mode === "lowercase") {
+    return { text: text.toLowerCase(), endsWithWord: /\p{L}|\p{N}$/u.test(text) };
+  }
+  // Predictable Unicode-aware Title Case preserving run boundaries
+  let inWord = prevCharWasWord;
+  let out = "";
+  for (const ch of text) {
+    const isWordChar = /[\p{L}\p{N}']/u.test(ch);
+    if (isWordChar) {
+      out += inWord ? ch.toLowerCase() : ch.toUpperCase();
+      inWord = true;
+    } else {
+      out += ch;
+      inWord = false;
+    }
+  }
+  return { text: out, endsWithWord: inWord };
+}
+
+/**
+ * Converts text case (`uppercase`, `lowercase`, `title`) across the active selection
+ * (or the entire document when the selection is collapsed), preserving every per-run
+ * rich-text style and multi-line structure.
+ */
+export function applyCaseToSelection(
+  doc: RichTextDocument,
+  selection: RichTextSelection,
+  mode: TextCaseMode,
+): RichTextDocument {
+  const safeDoc = normalizeRichTextDocument(doc);
+  const clamped = clampSelection(safeDoc, selection);
+  const applyAll = isSelectionCollapsed(clamped);
+  const { start, end } = normalizeSelectionRange(clamped);
+
+  const nextLines: RichTextLine[] = safeDoc.lines.map((line, lineIdx) => {
+    if (!applyAll && (lineIdx < start.line || lineIdx > end.line)) {
+      return line;
+    }
+    const lineLen = getLineTextLength(line);
+    const segStart = applyAll ? 0 : lineIdx === start.line ? start.offset : 0;
+    const segEnd = applyAll ? lineLen : lineIdx === end.line ? end.offset : lineLen;
+    if (segStart >= segEnd) {
+      return line;
+    }
+
+    const [before, rest] = splitLineRunsAtOffset(line.runs, segStart);
+    const [middle, after] = splitLineRunsAtOffset(rest, segEnd - segStart);
+
+    const beforeText = before.map((r) => r.text).join("");
+    let prevWasWord = /[\p{L}\p{N}']$/u.test(beforeText);
+
+    const convertedMiddle = middle.map((run) => {
+      const converted = transformTextCase(run.text, mode, prevWasWord);
+      prevWasWord = converted.endsWithWord;
+      return run.style
+        ? { text: converted.text, style: { ...run.style } }
+        : { text: converted.text };
+    });
+
+    return {
+      runs: mergeLineRuns([...before, ...convertedMiddle, ...after]),
+    };
+  });
+
+  return normalizeRichTextDocument({
+    schemaVersion: RICH_TEXT_DOCUMENT_SCHEMA_VERSION,
+    lines: nextLines,
+  });
 }
 
 /**

@@ -1229,7 +1229,9 @@ async fn ranking_service_assigns_shared_asset_to_multiple_slots_with_independent
         animation_transition: ClipAnimationTransition {
             enter_animation: "pop".to_string(),
             transition_kind: "crossfade".to_string(),
+            ..Default::default()
         },
+        video_transform: None,
         voiceover_volume: 0.75,
         sfx_gain: 0.5,
         is_muted: true,
@@ -1257,7 +1259,9 @@ async fn ranking_service_assigns_shared_asset_to_multiple_slots_with_independent
         animation_transition: ClipAnimationTransition {
             enter_animation: "fade".to_string(),
             transition_kind: "slide_left".to_string(),
+            ..Default::default()
         },
+        video_transform: None,
         voiceover_volume: 1.25,
         sfx_gain: 1.0,
         is_muted: false,

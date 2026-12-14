@@ -1,4 +1,5 @@
 import { memo, useMemo, useRef, useState } from "react";
+import { Redo2, Undo2 } from "lucide-react";
 import { RichTextOverlayEditor } from "../../components/ui/RichTextOverlayEditor";
 import { ToggleSwitch } from "../../components/ui/ToggleSwitch";
 import {
@@ -6,6 +7,7 @@ import {
   sanitizePreviewHexColor,
 } from "../../lib/composition/rankingComposition";
 import {
+  applyCaseToSelection,
   applyStyleToSelection,
   clampSelection,
   getLineTextLength,
@@ -17,16 +19,32 @@ import {
   type RichTextBaseStyle,
   type RichTextEditResult,
   type RichTextSelection,
+  type TextCaseMode,
 } from "../../lib/composition/richText";
 import {
+  applyTextPresetToHeaderStyle,
+  type ClipTextStylePreset,
+} from "../../lib/composition/textPresets";
+import {
   DEFAULT_RANKING_HEADER_STYLE,
+  type ClipTextBackground,
   type HeaderFontFamily,
   type RankingHeaderStyle,
   type RichTextDocument,
 } from "../../lib/schemas/ranking";
+import { MainTitleBasicTab } from "./main-settings/MainTitleBasicTab";
 import { RankingTitleBackdropSettings } from "./main-settings/RankingTitleBackdropSettings";
 import { RankingTitleStrokeSettings } from "./main-settings/RankingTitleStrokeSettings";
-import { RankingTitleTypographyToolbar } from "./main-settings/RankingTitleTypographyToolbar";
+import { TextBubblePanel } from "./text-editor/TextBubblePanel";
+import { TextEffectsPanel, type TextEffectsPatch } from "./text-editor/TextEffectsPanel";
+
+type MainTitleSubTab = "basic" | "bubble" | "effects";
+
+const MAIN_TITLE_SUB_TABS: readonly { id: MainTitleSubTab; label: string }[] = [
+  { id: "basic", label: "Basic" },
+  { id: "bubble", label: "Bubble" },
+  { id: "effects", label: "Effects" },
+];
 
 export interface RankingTitleSectionProps {
   title: string;
@@ -76,6 +94,7 @@ export const RankingTitleSection = memo(function RankingTitleSection({
   const clampedSelection = useMemo(() => clampSelection(doc, selection), [doc, selection]);
   const hasWordSelection = !isSelectionCollapsed(clampedSelection);
 
+  const [subTab, setSubTab] = useState<MainTitleSubTab>("basic");
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [undoStack, setUndoStack] = useState<TitleHistoryEntry[]>([]);
   const [redoStack, setRedoStack] = useState<TitleHistoryEntry[]>([]);
@@ -87,10 +106,18 @@ export const RankingTitleSection = memo(function RankingTitleSection({
       color: style.text_color,
       bold: style.bold,
       italic: style.italic,
+      underline: style.underline ?? false,
       fontSizePx: style.font_size,
       fontFamily: style.font_family,
     }),
-    [style.bold, style.font_family, style.font_size, style.italic, style.text_color],
+    [
+      style.bold,
+      style.font_family,
+      style.font_size,
+      style.italic,
+      style.text_color,
+      style.underline,
+    ],
   );
 
   const activeSelectionStyle = useMemo(
@@ -182,6 +209,63 @@ export const RankingTitleSection = memo(function RankingTitleSection({
     patchHeaderOnly({ italic: nextItalic });
   };
 
+  const handleToggleUnderline = () => {
+    const nextUnderline = !activeSelectionStyle.underline;
+    if (hasWordSelection) {
+      const nextDoc = applyStyleToSelection(doc, clampedSelection, { underline: nextUnderline });
+      commitRichDocAndStyle(nextDoc, undefined, clampedSelection);
+      return;
+    }
+    patchHeaderOnly({ underline: nextUnderline });
+  };
+
+  const handleApplyCase = (mode: TextCaseMode) => {
+    if (disabled) {
+      return;
+    }
+    const nextDoc = applyCaseToSelection(doc, clampedSelection, mode);
+    commitRichDocAndStyle(nextDoc, undefined, clampedSelection);
+  };
+
+  const handleSelectPreset = (preset: ClipTextStylePreset) => {
+    if (disabled || !onHeaderStyleChange) {
+      return;
+    }
+    recordSnapshot();
+    const nextStyle = normalizeRankingHeaderStyle(applyTextPresetToHeaderStyle(style, preset));
+    onHeaderStyleChange(nextStyle);
+  };
+
+  const handleBubbleBackgroundChange = (
+    patch: Partial<ClipTextBackground>,
+    coalesceTag?: string,
+    optionalTextColor?: string,
+  ) => {
+    const mergedBg: ClipTextBackground = {
+      enabled: style.background?.enabled ?? false,
+      style: style.background?.style ?? "pill",
+      color: style.background?.color ?? "#000000",
+      opacity: style.background?.opacity ?? 85,
+      corner_radius_px: style.background?.corner_radius_px ?? 12,
+      padding_x_px: style.background?.padding_x_px ?? 14,
+      padding_y_px: style.background?.padding_y_px ?? 6,
+      offset_x_px: style.background?.offset_x_px ?? 0,
+      offset_y_px: style.background?.offset_y_px ?? 0,
+      ...patch,
+    };
+    patchHeaderOnly(
+      {
+        ...(optionalTextColor ? { text_color: optionalTextColor } : {}),
+        background: mergedBg,
+      },
+      coalesceTag,
+    );
+  };
+
+  const handleEffectsPatch = (patch: TextEffectsPatch, coalesceTag?: string) => {
+    patchHeaderOnly(patch, coalesceTag);
+  };
+
   const handleFontFamilyChange = (fontFamily: HeaderFontFamily) => {
     if (hasWordSelection) {
       const nextDoc = applyStyleToSelection(doc, clampedSelection, { font_family: fontFamily });
@@ -243,6 +327,7 @@ export const RankingTitleSection = memo(function RankingTitleSection({
 
   const handleResetStroke = () => {
     patchHeaderOnly({
+      stroke_enabled: true,
       stroke_color: DEFAULT_RANKING_HEADER_STYLE.stroke_color,
       stroke_width: DEFAULT_RANKING_HEADER_STYLE.stroke_width,
     });
@@ -289,6 +374,32 @@ export const RankingTitleSection = memo(function RankingTitleSection({
           ) : null}
         </div>
         <div className="flex items-center gap-2">
+          {/* Independent Main Ranking Title Undo / Redo alongside Header Bar toggle */}
+          <div className="inline-flex h-7 items-center gap-0.5 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5">
+            <button
+              type="button"
+              disabled={disabled || undoStack.length === 0}
+              aria-label="Undo ranking title edit"
+              title="Undo title edit (Cmd+Z)"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={handleUndo}
+              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[4px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Undo2 className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={disabled || redoStack.length === 0}
+              aria-label="Redo ranking title edit"
+              title="Redo title edit (Cmd+Shift+Z)"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={handleRedo}
+              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[4px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Redo2 className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
+            </button>
+          </div>
+          <span className="h-4 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
           <span className="text-[11px] font-medium text-[var(--text-secondary)]">Header Bar</span>
           <ToggleSwitch
             checked={style.enabled}
@@ -299,32 +410,7 @@ export const RankingTitleSection = memo(function RankingTitleSection({
         </div>
       </div>
 
-      {/* 3.2 Typography Toolbar */}
-      <RankingTitleTypographyToolbar
-        fontFamily={activeSelectionStyle.fontFamily}
-        fontSizePx={activeSelectionStyle.fontSizePx}
-        bold={activeSelectionStyle.bold}
-        italic={activeSelectionStyle.italic}
-        alignment={style.alignment}
-        color={activeSelectionStyle.color}
-        emojiOpen={emojiOpen}
-        canUndo={undoStack.length > 0}
-        canRedo={redoStack.length > 0}
-        disabled={disabled}
-        styleControlsDisabled={styleControlsDisabled}
-        onFontFamilyChange={handleFontFamilyChange}
-        onFontSizeChange={handleFontSizeChange}
-        onToggleBold={handleToggleBold}
-        onToggleItalic={handleToggleItalic}
-        onAlignmentChange={(alignment) => patchHeaderOnly({ alignment })}
-        onColorChange={handleFormatColor}
-        onToggleEmojiPicker={() => setEmojiOpen((prev) => !prev)}
-        onInsertEmoji={handleInsertEmoji}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
-      />
-
-      {/* 3.3 Editable Multi-Line Rich-Text Title Editor */}
+      {/* 3.2 Editable Multi-Line Rich-Text Title Editor */}
       <div className="mt-3 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2.5 focus-within:border-[var(--border-focus)]">
         <RichTextOverlayEditor
           ariaLabel="Video Ranking Title"
@@ -343,13 +429,124 @@ export const RankingTitleSection = memo(function RankingTitleSection({
         />
       </div>
 
-      {/* 3.4 Organized Title Stroke Control Group */}
+      {/* 3.35 Advanced Main Ranking Title Tabs: Basic | Bubble | Effects */}
+      <div className="mt-3 space-y-2.5">
+        <div
+          role="tablist"
+          aria-label="Main ranking title advanced tabs"
+          className="grid grid-cols-3 gap-1 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5"
+        >
+          {MAIN_TITLE_SUB_TABS.map((tab) => {
+            const active = subTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSubTab(tab.id)}
+                className={[
+                  "h-7 cursor-pointer rounded-[6px] text-[11.5px] font-medium transition-colors",
+                  "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--border-focus)]",
+                  active
+                    ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                ].join(" ")}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div role="tabpanel">
+          {subTab === "basic" ? (
+            <MainTitleBasicTab
+              style={style}
+              activeSelectionStyle={activeSelectionStyle}
+              disabled={styleControlsDisabled}
+              emojiDisabled={disabled}
+              emojiOpen={emojiOpen}
+              onToggleEmojiPicker={() => setEmojiOpen((prev) => !prev)}
+              onInsertEmoji={handleInsertEmoji}
+              onFontFamilyChange={handleFontFamilyChange}
+              onFontSizeChange={handleFontSizeChange}
+              onToggleBold={handleToggleBold}
+              onToggleUnderline={handleToggleUnderline}
+              onToggleItalic={handleToggleItalic}
+              onApplyCase={handleApplyCase}
+              onColorChange={handleFormatColor}
+              onLetterSpacingChange={(letter_spacing_px) =>
+                patchHeaderOnly({ letter_spacing_px }, "letter-spacing")
+              }
+              onLineHeightChange={(line_height_percent) =>
+                patchHeaderOnly({ line_height_percent }, "line-height")
+              }
+              onAlignmentChange={(alignment) => patchHeaderOnly({ alignment })}
+              onPositionChange={(patch, tag) => patchHeaderOnly(patch, tag)}
+              onStrokeChange={(patch, tag) => patchHeaderOnly(patch, tag)}
+              onSelectPreset={handleSelectPreset}
+            />
+          ) : null}
+
+          {subTab === "bubble" ? (
+            <TextBubblePanel
+              ariaScope="Main ranking title"
+              disabled={styleControlsDisabled}
+              background={style.background}
+              alignment={style.alignment}
+              onBackgroundChange={handleBubbleBackgroundChange}
+              onAlignmentChange={(alignment) => patchHeaderOnly({ alignment })}
+              onResetBubble={() =>
+                handleBubbleBackgroundChange({
+                  enabled: false,
+                  style: "pill",
+                  color: "#000000",
+                  opacity: 85,
+                  corner_radius_px: 12,
+                  padding_x_px: 14,
+                  padding_y_px: 6,
+                  offset_x_px: 0,
+                  offset_y_px: 0,
+                })
+              }
+            />
+          ) : null}
+
+          {subTab === "effects" ? (
+            <TextEffectsPanel
+              ariaScope="Main ranking title"
+              disabled={styleControlsDisabled}
+              xPercent={style.x_percent}
+              yPercent={style.y_percent}
+              defaultResetX={DEFAULT_RANKING_HEADER_STYLE.x_percent}
+              defaultResetY={DEFAULT_RANKING_HEADER_STYLE.y_percent}
+              strokeEnabled={style.stroke_enabled}
+              strokeColor={style.stroke_color}
+              strokeWidth={style.stroke_width}
+              transform={style.transform}
+              blend={style.blend}
+              background={style.background}
+              glow={style.glow}
+              shadow={style.shadow}
+              curve={style.curve}
+              onPatch={handleEffectsPatch}
+            />
+          ) : null}
+        </div>
+      </div>
+
+      {/* 3.4 Organized Title Stroke Control Group (Synced with Basic & Effects Stroke) */}
       <RankingTitleStrokeSettings
         strokeColor={style.stroke_color}
         strokeWidth={style.stroke_width}
         disabled={styleControlsDisabled}
-        onStrokeColorChange={(stroke_color, tag) => patchHeaderOnly({ stroke_color }, tag)}
-        onStrokeWidthChange={(stroke_width, tag) => patchHeaderOnly({ stroke_width }, tag)}
+        onStrokeColorChange={(stroke_color, tag) =>
+          patchHeaderOnly({ stroke_color, stroke_enabled: true }, tag)
+        }
+        onStrokeWidthChange={(stroke_width, tag) =>
+          patchHeaderOnly({ stroke_width, stroke_enabled: stroke_width > 0 }, tag)
+        }
         onResetStroke={handleResetStroke}
       />
 
