@@ -225,17 +225,37 @@ describe("Phase 2D-1 — Shared Composition Model (rankingComposition.ts)", () =
       },
     });
 
-    // All 5 assigned ranking numbers stay in canonical rank order 1..5 (unassigned #6 excluded)
-    expect(whenPlayingRank2.rankNumbers.map((n) => n.rankNumber)).toEqual([1, 2, 3, 4, 5]);
-    // Moving playback from Rank 2 -> Rank 5 leaves every ranking number bit-for-bit identical!
-    expect(whenPlayingRank5.rankNumbers).toEqual(whenPlayingRank2.rankNumbers);
+    // All 6 configured ranking slots stay in canonical rank order 1..6 (even unassigned #6)
+    expect(whenPlayingRank2.rankNumbers.map((n) => n.rankNumber)).toEqual([1, 2, 3, 4, 5, 6]);
+    // Moving playback from Rank 2 -> Rank 5 preserves every ranking number's label & visual properties!
+    expect(
+      whenPlayingRank5.rankNumbers.map((n) => ({
+        clipId: n.clipId,
+        rankNumber: n.rankNumber,
+        label: n.label,
+        color: n.color,
+        sizePercent: n.sizePercent,
+        xPercent: n.xPercent,
+        yPercent: n.yPercent,
+      })),
+    ).toEqual(
+      whenPlayingRank2.rankNumbers.map((n) => ({
+        clipId: n.clipId,
+        rankNumber: n.rankNumber,
+        label: n.label,
+        color: n.color,
+        sizePercent: n.sizePercent,
+        xPercent: n.xPercent,
+        yPercent: n.yPercent,
+      })),
+    );
 
-    // Explicit Y coordinate on Rank 3 preserved; default deterministic Y on Rank 1 & Rank 2
+    // Explicit Y coordinate on Rank 3 preserved; default deterministic Y on Rank 1 & Rank 2 (over 6 slots)
     expect(whenPlayingRank2.rankNumbers[2]!.yPercent).toBe(62);
-    expect(whenPlayingRank2.rankNumbers[0]!.yPercent).toBe(computeDefaultRankNumberYPercent(0, 5));
-    expect(whenPlayingRank2.rankNumbers[1]!.yPercent).toBe(computeDefaultRankNumberYPercent(1, 5));
+    expect(whenPlayingRank2.rankNumbers[0]!.yPercent).toBe(computeDefaultRankNumberYPercent(0, 6));
+    expect(whenPlayingRank2.rankNumbers[1]!.yPercent).toBe(computeDefaultRankNumberYPercent(1, 6));
 
-    // Active clip label swaps cleanly from Rank 2 -> Rank 5 with each slot's own typography
+    // Active clip label swaps cleanly from Rank 2 -> Rank 5 with each slot's own independent title & typography
     expect(whenPlayingRank2.activeClipLabel).toMatchObject({
       visible: true,
       clipId: "slot-2",
@@ -274,9 +294,13 @@ describe("Phase 2D-1 — Shared Composition Model (rankingComposition.ts)", () =
       stroke_width: 2,
     });
     expect(legacyClipProps.title_style).toEqual({
+      enabled: true,
+      font_family: "Inter",
+      alignment: "center",
       color: "#FFFFFF",
       font_size: 36,
       bold: true,
+      italic: false,
       stroke_color: "#000000",
       stroke_width: 2,
       x_percent: 50,

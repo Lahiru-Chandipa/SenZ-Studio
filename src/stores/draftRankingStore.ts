@@ -11,9 +11,11 @@ import type {
   CreateProjectInput,
 } from "../lib/schemas/project";
 import {
+  DEFAULT_PROJECT_SETTINGS,
   DEFAULT_RANKING_CLIP_PROPERTIES,
   DEFAULT_RANKING_HEADER_STYLE,
   parseRankingClipProperties,
+  type ProjectSettings,
   type RankingClip,
   type RankingHeaderStyle,
   type UpdateRankingClipInput,
@@ -89,6 +91,7 @@ function validatedLocalToTempAsset(media: ValidatedLocalMedia): MediaAsset {
 export interface DraftRankingState {
   title: string;
   titleStyle: RankingHeaderStyle;
+  projectSettings: ProjectSettings;
   videoHeightPercent: number;
   backgroundColor: string;
   enableCaption: boolean;
@@ -99,11 +102,14 @@ export interface DraftRankingState {
 
   setTitle: (title: string) => void;
   setTitleStyle: (style: RankingHeaderStyle) => void;
+  setProjectSettings: (settings: ProjectSettings) => void;
   setVideoHeightPercent: (height: number) => void;
   setBackgroundColor: (color: string) => void;
   setEnableCaption: (enabled: boolean) => void;
   setCustomPlaybackOrder: (enabled: boolean) => void;
   setPlaybackMode: (mode: "manual" | "shuffle") => void;
+  resetAllClipBackgroundOverrides: () => void;
+  resetAllClipNumberOverrides: () => void;
 
   /** Adds a validated/probed local file into the temporary draft media list (deduped by path). */
   registerValidatedMedia: (media: ValidatedLocalMedia) => {
@@ -130,6 +136,7 @@ export interface DraftRankingState {
 export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
   title: "",
   titleStyle: DEFAULT_RANKING_HEADER_STYLE,
+  projectSettings: DEFAULT_PROJECT_SETTINGS,
   videoHeightPercent: DEFAULT_DRAFT_VIDEO_HEIGHT,
   backgroundColor: DEFAULT_DRAFT_BACKGROUND_COLOR,
   enableCaption: false,
@@ -140,11 +147,53 @@ export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
 
   setTitle: (title) => set({ title }),
   setTitleStyle: (titleStyle) => set({ titleStyle }),
+  setProjectSettings: (projectSettings) => set({ projectSettings }),
   setVideoHeightPercent: (videoHeightPercent) => set({ videoHeightPercent }),
   setBackgroundColor: (backgroundColor) => set({ backgroundColor }),
   setEnableCaption: (enableCaption) => set({ enableCaption }),
   setCustomPlaybackOrder: (customPlaybackOrder) => set({ customPlaybackOrder }),
   setPlaybackMode: (playbackMode) => set({ playbackMode }),
+
+  resetAllClipBackgroundOverrides: () => {
+    const now = new Date().toISOString();
+    set((state) => ({
+      clips: state.clips.map((clip) => {
+        const props = parseRankingClipProperties(clip.properties_json);
+        if (!props.background_override) {
+          return clip;
+        }
+        return {
+          ...clip,
+          properties_json: JSON.stringify({
+            ...props,
+            background_override: undefined,
+          }),
+          updated_at: now,
+        };
+      }),
+    }));
+  },
+
+  resetAllClipNumberOverrides: () => {
+    const now = new Date().toISOString();
+    set((state) => ({
+      clips: state.clips.map((clip) => {
+        const props = parseRankingClipProperties(clip.properties_json);
+        return {
+          ...clip,
+          properties_json: JSON.stringify({
+            ...props,
+            number_appearance: {
+              ...DEFAULT_RANKING_CLIP_PROPERTIES.number_appearance,
+              inherit_global: true,
+              panel_override: undefined,
+            },
+          }),
+          updated_at: now,
+        };
+      }),
+    }));
+  },
 
   registerValidatedMedia: (media) => {
     const existing = get().mediaAssets.find((item) => item.file_path === media.canonical_path);
@@ -419,6 +468,7 @@ export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
       ranking: {
         ranking_title: state.title,
         title_style: state.titleStyle,
+        project_settings: state.projectSettings,
         video_height_percent: state.videoHeightPercent,
         background_color: normalizedColor,
         enable_caption: state.enableCaption,
@@ -451,6 +501,7 @@ export const useDraftRankingStore = create<DraftRankingState>((set, get) => ({
     set({
       title: "",
       titleStyle: DEFAULT_RANKING_HEADER_STYLE,
+      projectSettings: DEFAULT_PROJECT_SETTINGS,
       videoHeightPercent: DEFAULT_DRAFT_VIDEO_HEIGHT,
       backgroundColor: DEFAULT_DRAFT_BACKGROUND_COLOR,
       enableCaption: false,

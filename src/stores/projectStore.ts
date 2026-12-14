@@ -20,6 +20,7 @@ import type {
 } from "../lib/schemas/project";
 import type {
   RankingClip,
+  RankingClipProperties,
   RemoveProjectMediaOutcome,
   UpdateRankingClipInput,
 } from "../lib/schemas/ranking";
@@ -96,6 +97,11 @@ export interface ProjectStoreState {
     input: UpdateRankingClipInput,
     options?: { silentNotice?: boolean },
   ) => Promise<RankingClip | null>;
+  /** Optimistically updates a slot's visual/label fields in memory for instant live preview without SQLite keystroke writes. */
+  patchRankingSlotLocal: (
+    clipId: string,
+    patch: { title_text?: string; properties?: RankingClipProperties },
+  ) => void;
   reorderRankingSlots: (
     orderedClipIds: readonly string[],
     updateRankNumbers?: boolean,
@@ -712,6 +718,37 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       }));
       return null;
     }
+  },
+
+  patchRankingSlotLocal: (clipId, patch) => {
+    set((state) => {
+      if (!state.activeProject) {
+        return state;
+      }
+      let changed = false;
+      const nextClips = state.activeProject.ranking_clips.map((clip) => {
+        if (clip.id !== clipId) {
+          return clip;
+        }
+        changed = true;
+        return {
+          ...clip,
+          ...(patch.title_text !== undefined ? { title_text: patch.title_text } : {}),
+          ...(patch.properties !== undefined
+            ? { properties_json: JSON.stringify(patch.properties) }
+            : {}),
+        };
+      });
+      if (!changed) {
+        return state;
+      }
+      return {
+        activeProject: {
+          ...state.activeProject,
+          ranking_clips: nextClips,
+        },
+      };
+    });
   },
 
   reorderRankingSlots: async (orderedClipIds, updateRankNumbers = false) => {

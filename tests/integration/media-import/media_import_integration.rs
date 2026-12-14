@@ -934,6 +934,15 @@ async fn create_project_from_ranking_draft_persists_settings_deduplicated_media_
                         alignment: "left".to_string(),
                         ..Default::default()
                     }),
+                    project_settings: Some(senz_studio_lib::domain::ranking::ProjectSettings {
+                        canvas_background:
+                            senz_studio_lib::domain::ranking::CanvasBackgroundSettings {
+                                mode: "blurred".to_string(),
+                                blur_intensity: 65,
+                                fill_mode: "cover".to_string(),
+                            },
+                        ..Default::default()
+                    }),
                     video_height_percent: Some(85),
                     background_color: Some("#111317".to_string()),
                     enable_caption: Some(true),
@@ -1024,6 +1033,12 @@ async fn create_project_from_ranking_draft_persists_settings_deduplicated_media_
     assert_eq!(promoted_header.alignment, "left");
     assert_eq!(reopened.ranking_config.video_height_percent, 85);
     assert_eq!(reopened.config.background_color, "#111317");
+    let promoted_settings = senz_studio_lib::domain::ranking::ProjectSettings::from_json_validated(
+        &reopened.config.settings_json,
+    )
+    .expect("parse promoted project settings");
+    assert_eq!(promoted_settings.canvas_background.mode, "blurred");
+    assert_eq!(promoted_settings.canvas_background.blur_intensity, 65);
     assert!(reopened.ranking_config.enable_caption);
     assert!(reopened.ranking_config.custom_playback_order);
     assert_eq!(reopened.ranking_config.playback_mode, "shuffle");

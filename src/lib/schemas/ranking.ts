@@ -8,9 +8,33 @@ import {
 
 export const RANKING_CLIP_PROPERTIES_SCHEMA_VERSION = 1 as const;
 export const RANKING_HEADER_STYLE_SCHEMA_VERSION = 1 as const;
+export const PROJECT_SETTINGS_SCHEMA_VERSION = 1 as const;
+export const RICH_TEXT_DOCUMENT_SCHEMA_VERSION = 1 as const;
 
 export const HEADER_ALIGNMENT_OPTIONS = ["left", "center", "right"] as const;
 export type HeaderAlignment = (typeof HEADER_ALIGNMENT_OPTIONS)[number];
+
+export const VERTICAL_ALIGNMENT_OPTIONS = ["top", "center", "bottom"] as const;
+export type VerticalAlignment = (typeof VERTICAL_ALIGNMENT_OPTIONS)[number];
+
+export const BACKGROUND_MODE_OPTIONS = ["blurred", "solid", "original"] as const;
+export type BackgroundMode = (typeof BACKGROUND_MODE_OPTIONS)[number];
+
+export const BACKGROUND_FILL_MODE_OPTIONS = ["cover", "contain", "stretch"] as const;
+export type BackgroundFillMode = (typeof BACKGROUND_FILL_MODE_OPTIONS)[number];
+
+export const ACTIVE_HIGHLIGHT_MODE_OPTIONS = ["none", "color", "glow", "pill"] as const;
+export type ActiveHighlightMode = (typeof ACTIVE_HIGHLIGHT_MODE_OPTIONS)[number];
+
+export const HEADER_FONT_FAMILY_OPTIONS = [
+  "Archivo Black",
+  "Inter",
+  "Impact",
+  "Montserrat",
+  "Georgia",
+  "Menlo",
+] as const;
+export type HeaderFontFamily = (typeof HEADER_FONT_FAMILY_OPTIONS)[number];
 
 export const ENTER_ANIMATION_PRESETS = [
   "none",
@@ -35,13 +59,46 @@ const HexColorSchema = z
   .trim()
   .regex(/^#[0-9a-fA-F]{6}$/, "Color must be a 6-digit hex value like #FFFFFF.");
 
+export const RichTextRunStyleSchema = z.object({
+  color: HexColorSchema.optional(),
+  bold: z.boolean().optional(),
+  italic: z.boolean().optional(),
+  font_size: z.number().int().min(12).max(120).optional(),
+  font_family: z.enum(HEADER_FONT_FAMILY_OPTIONS).optional(),
+});
+export type RichTextRunStyle = z.infer<typeof RichTextRunStyleSchema>;
+
+export const RichTextRunSchema = z.object({
+  text: z.string().refine((val) => !val.includes("\n") && !val.includes("\r") && !val.includes("\0"), {
+    message: "Rich text run cannot contain raw newline or null control characters.",
+  }),
+  style: RichTextRunStyleSchema.optional(),
+});
+export type RichTextRun = z.infer<typeof RichTextRunSchema>;
+
+export const RichTextLineSchema = z.object({
+  runs: z.array(RichTextRunSchema).max(64),
+});
+export type RichTextLine = z.infer<typeof RichTextLineSchema>;
+
+export const RichTextDocumentSchema = z.object({
+  schemaVersion: z.literal(RICH_TEXT_DOCUMENT_SCHEMA_VERSION).default(1),
+  lines: z.array(RichTextLineSchema).min(1).max(12),
+});
+export type RichTextDocument = z.infer<typeof RichTextDocumentSchema>;
+
 export const RankingHeaderStyleSchema = z.object({
   schemaVersion: z.literal(RANKING_HEADER_STYLE_SCHEMA_VERSION).default(1),
   enabled: z.boolean().default(true),
+  font_family: z.enum(HEADER_FONT_FAMILY_OPTIONS).default("Archivo Black"),
   background_color: HexColorSchema.default("#000000"),
   background_opacity: z.number().int().min(0).max(100).default(75),
   blur_px: z.number().int().min(0).max(32).default(8),
-  width_percent: z.number().int().min(20).max(100).default(92),
+  x_percent: z.number().int().min(0).max(100).default(50),
+  y_percent: z.number().int().min(0).max(100).default(0),
+  width_percent: z.number().int().min(20).max(100).default(100),
+  height_percent: z.number().int().min(5).max(40).default(10),
+  corner_radius_px: z.number().int().min(0).max(32).default(0),
   alignment: z.enum(HEADER_ALIGNMENT_OPTIONS).default("center"),
   font_size: z.number().int().min(14).max(96).default(28),
   bold: z.boolean().default(true),
@@ -49,11 +106,111 @@ export const RankingHeaderStyleSchema = z.object({
   text_color: HexColorSchema.default("#FFFFFF"),
   stroke_color: HexColorSchema.default("#000000"),
   stroke_width: z.number().int().min(0).max(12).default(2),
+  rich_text: RichTextDocumentSchema.nullable().optional(),
 });
 export type RankingHeaderStyle = z.infer<typeof RankingHeaderStyleSchema>;
 
 export const DEFAULT_RANKING_HEADER_STYLE: RankingHeaderStyle =
   RankingHeaderStyleSchema.parse({});
+
+/**
+ * Global canvas background settings persisted in `project_config.settings_json`.
+ * The canonical global solid color lives strictly in `project_config.background_color`
+ * (and synced `ranking_configs.background_color`) to guarantee a single source of truth.
+ */
+export const CanvasBackgroundSettingsSchema = z.object({
+  mode: z.enum(BACKGROUND_MODE_OPTIONS).default("solid"),
+  blur_intensity: z.number().int().min(0).max(100).default(55),
+  fill_mode: z.enum(BACKGROUND_FILL_MODE_OPTIONS).default("cover"),
+});
+export type CanvasBackgroundSettings = z.infer<typeof CanvasBackgroundSettingsSchema>;
+
+export const RankingNumberPanelLayoutSchema = z.object({
+  x_percent: z.number().int().min(0).max(100).default(4),
+  y_percent: z.number().int().min(0).max(100).default(18),
+  width_percent: z.number().int().min(8).max(100).default(26),
+  height_percent: z.number().int().min(8).max(100).default(56),
+  horizontal_align: z.enum(HEADER_ALIGNMENT_OPTIONS).default("left"),
+  vertical_align: z.enum(VERTICAL_ALIGNMENT_OPTIONS).default("top"),
+  row_spacing_px: z.number().int().min(0).max(48).default(10),
+  proportional_scale: z.boolean().default(false),
+});
+export type RankingNumberPanelLayout = z.infer<typeof RankingNumberPanelLayoutSchema>;
+
+export const RankingNumberGlobalSettingsSchema = z.object({
+  enabled: z.boolean().default(true),
+  font_family: z.enum(HEADER_FONT_FAMILY_OPTIONS).default("Archivo Black"),
+  size_percent: z.number().int().min(25).max(200).default(100),
+  color: HexColorSchema.default("#F59E0B"),
+  bold: z.boolean().default(true),
+  stroke_enabled: z.boolean().default(true),
+  stroke_color: HexColorSchema.default("#000000"),
+  stroke_width: z.number().int().min(0).max(12).default(2),
+  panel: RankingNumberPanelLayoutSchema.default({
+    x_percent: 4,
+    y_percent: 18,
+    width_percent: 26,
+    height_percent: 56,
+    horizontal_align: "left",
+    vertical_align: "top",
+    row_spacing_px: 10,
+    proportional_scale: false,
+  }),
+  active_highlight_mode: z.enum(ACTIVE_HIGHLIGHT_MODE_OPTIONS).default("none"),
+  active_highlight_color: HexColorSchema.default("#FACC15"),
+});
+export type RankingNumberGlobalSettings = z.infer<typeof RankingNumberGlobalSettingsSchema>;
+
+export const ProjectSettingsSchema = z.object({
+  schemaVersion: z.literal(PROJECT_SETTINGS_SCHEMA_VERSION).default(1),
+  canvas_background: CanvasBackgroundSettingsSchema.default({
+    mode: "solid",
+    blur_intensity: 55,
+    fill_mode: "cover",
+  }),
+  ranking_numbers: RankingNumberGlobalSettingsSchema.default({
+    enabled: true,
+    font_family: "Archivo Black",
+    size_percent: 100,
+    color: "#F59E0B",
+    bold: true,
+    stroke_enabled: true,
+    stroke_color: "#000000",
+    stroke_width: 2,
+    panel: {
+      x_percent: 4,
+      y_percent: 18,
+      width_percent: 26,
+      height_percent: 56,
+      horizontal_align: "left",
+      vertical_align: "top",
+      row_spacing_px: 10,
+      proportional_scale: false,
+    },
+    active_highlight_mode: "none",
+    active_highlight_color: "#FACC15",
+  }),
+});
+export type ProjectSettings = z.infer<typeof ProjectSettingsSchema>;
+
+export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = ProjectSettingsSchema.parse({});
+
+export const ClipBackgroundOverrideSchema = z.object({
+  inherit_global: z.boolean().default(true),
+  mode: z.enum(BACKGROUND_MODE_OPTIONS).optional(),
+  blur_intensity: z.number().int().min(0).max(100).optional(),
+  solid_color: HexColorSchema.optional(),
+  fill_mode: z.enum(BACKGROUND_FILL_MODE_OPTIONS).optional(),
+});
+export type ClipBackgroundOverride = z.infer<typeof ClipBackgroundOverrideSchema>;
+
+export const RankNumberPanelOverrideSchema = z.object({
+  x_percent: z.number().int().min(0).max(100).optional(),
+  y_percent: z.number().int().min(0).max(100).optional(),
+  width_percent: z.number().int().min(8).max(100).optional(),
+  height_percent: z.number().int().min(8).max(100).optional(),
+});
+export type RankNumberPanelOverride = z.infer<typeof RankNumberPanelOverrideSchema>;
 
 export const ClipPositionOffsetsSchema = z.object({
   top: z.number().int().min(-100).max(100).default(0),
@@ -64,25 +221,34 @@ export const ClipPositionOffsetsSchema = z.object({
 export type ClipPositionOffsets = z.infer<typeof ClipPositionOffsetsSchema>;
 
 export const RankNumberAppearanceSchema = z.object({
+  inherit_global: z.boolean().optional(),
   label_override: z.string().max(32).nullable().default(null),
+  font_family: z.enum(HEADER_FONT_FAMILY_OPTIONS).optional(),
   color: HexColorSchema.default("#F59E0B"),
   size_percent: z.number().int().min(25).max(200).default(100),
   x_percent: z.number().int().min(0).max(100).default(6),
   y_percent: z.number().int().min(0).max(100).nullable().default(null),
   bold: z.boolean().default(true),
+  stroke_enabled: z.boolean().optional(),
   stroke_color: HexColorSchema.default("#000000"),
   stroke_width: z.number().int().min(0).max(12).default(2),
+  panel_override: RankNumberPanelOverrideSchema.nullable().optional(),
 });
 export type RankNumberAppearance = z.infer<typeof RankNumberAppearanceSchema>;
 
 export const ClipTitleStyleSchema = z.object({
+  enabled: z.boolean().default(true),
+  font_family: z.enum(HEADER_FONT_FAMILY_OPTIONS).default("Inter"),
+  alignment: z.enum(HEADER_ALIGNMENT_OPTIONS).default("center"),
   color: HexColorSchema.default("#FFFFFF"),
   font_size: z.number().int().min(12).max(120).default(28),
   bold: z.boolean().default(true),
+  italic: z.boolean().default(false),
   stroke_color: HexColorSchema.default("#000000"),
   stroke_width: z.number().int().min(0).max(12).default(2),
   x_percent: z.number().int().min(0).max(100).default(50),
   y_percent: z.number().int().min(0).max(100).default(78),
+  rich_text: RichTextDocumentSchema.nullable().optional(),
 });
 export type ClipTitleStyle = z.infer<typeof ClipTitleStyleSchema>;
 
@@ -106,14 +272,19 @@ export const RankingClipPropertiesSchema = z.object({
     stroke_width: 2,
   }),
   title_style: ClipTitleStyleSchema.default({
+    enabled: true,
+    font_family: "Inter",
+    alignment: "center",
     color: "#FFFFFF",
     font_size: 28,
     bold: true,
+    italic: false,
     stroke_color: "#000000",
     stroke_width: 2,
     x_percent: 50,
     y_percent: 78,
   }),
+  background_override: ClipBackgroundOverrideSchema.nullable().optional(),
   animation_transition: ClipAnimationTransitionSchema.default({
     enter_animation: "none",
     transition_kind: "none",
@@ -217,6 +388,23 @@ export const RemoveProjectMediaOutcomeSchema = z.object({
   ranking_clips: z.array(RankingClipSchema),
 });
 export type RemoveProjectMediaOutcome = z.infer<typeof RemoveProjectMediaOutcomeSchema>;
+
+/**
+ * Parses and validates a project's `project_config.settings_json`, falling back cleanly
+ * to `DEFAULT_PROJECT_SETTINGS` when encountering legacy `{"schemaVersion":1}` or `{}` JSON.
+ */
+export function parseProjectSettings(rawJson: string): ProjectSettings {
+  try {
+    const parsedJson: unknown = JSON.parse(rawJson);
+    const result = ProjectSettingsSchema.safeParse(parsedJson);
+    if (result.success) {
+      return result.data;
+    }
+    return DEFAULT_PROJECT_SETTINGS;
+  } catch {
+    return DEFAULT_PROJECT_SETTINGS;
+  }
+}
 
 /**
  * Parses and validates a project's `ranking_configs.title_style_json`, falling back cleanly

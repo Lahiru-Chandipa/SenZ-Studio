@@ -180,7 +180,7 @@ describe("Project Hub (Library) and Video Ranking IPC integration", () => {
       await screen.findByRole("heading", { level: 1, name: "Video Ranking" }),
     ).toBeInTheDocument();
     const titleInput = screen.getByRole("textbox", { name: "Video Ranking Title" });
-    expect(titleInput).toHaveValue("Ranking the Top 3 Storms");
+    expect(titleInput).toHaveTextContent("Ranking the Top 3 Storms");
     expect(screen.getByLabelText("Video height")).toHaveValue(75);
     expect(screen.getByLabelText("Background")).toHaveValue("#111317");
     expect(screen.getByRole("switch", { name: "Enable Caption" })).toHaveAttribute(
@@ -189,20 +189,26 @@ describe("Project Hub (Library) and Video Ranking IPC integration", () => {
     );
 
     // Edit title and click Save as Draft
-    await user.type(titleInput, " — Final");
+    await user.clear(titleInput);
+    await user.type(titleInput, "Ranking the Top 3 Storms — Final");
     await user.click(screen.getByRole("button", { name: "Save as Draft" }));
 
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("save_project_draft", {
-        input: {
+        input: expect.objectContaining({
           ranking_title: "Ranking the Top 3 Storms — Final",
-          title_style: DEFAULT_RANKING_HEADER_STYLE,
+          title_style: expect.objectContaining({
+            ...DEFAULT_RANKING_HEADER_STYLE,
+            rich_text: expect.objectContaining({
+              schemaVersion: 1,
+            }),
+          }),
           video_height_percent: 75,
           background_color: "#111317",
           enable_caption: true,
           custom_playback_order: true,
           playback_mode: "shuffle",
-        },
+        }),
       });
     });
 
@@ -213,7 +219,7 @@ describe("Project Hub (Library) and Video Ranking IPC integration", () => {
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("close_project");
     });
-    expect(screen.getByRole("textbox", { name: "Video Ranking Title" })).toHaveValue("");
+    expect(screen.getByRole("textbox", { name: "Video Ranking Title" })).toHaveTextContent("");
   });
 
   it("surfaces structured backend IPC errors with retry support in Library", async () => {
@@ -266,7 +272,7 @@ describe("Project Hub (Library) and Video Ranking IPC integration", () => {
 
     await user.click(within(dialog).getByRole("button", { name: "Open" }));
     await waitFor(() => {
-      expect(screen.getByRole("textbox", { name: "Video Ranking Title" })).toHaveValue(
+      expect(screen.getByRole("textbox", { name: "Video Ranking Title" })).toHaveTextContent(
         "Saved Headline",
       );
     });

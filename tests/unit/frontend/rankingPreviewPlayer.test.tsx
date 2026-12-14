@@ -293,7 +293,7 @@ describe("Milestone 4 Stage 3 Phase 2B — Main Ranking Preview Player & Stage C
     );
     expect(screen.getByTestId("preview-media-viewport")).toHaveStyle({ height: "75%" });
 
-    // Escaped plain text (no injected <script> or <img> DOM elements)
+    // Escaped plain text on ranking title + escaped independent clip label on active slot
     expect(screen.getByTestId("preview-ranking-title").textContent).toBe(
       "<script>alert('xss')</script> Top List",
     );
@@ -302,11 +302,10 @@ describe("Milestone 4 Stage 3 Phase 2B — Main Ranking Preview Player & Stage C
     );
     expect(document.querySelector("script")).toBeNull();
 
-    // Persistent assigned ranking numbers: Rank 1 renders without active-rank highlighting,
-    // and unassigned Rank 2 is NOT rendered as an active ranking number
-    expect(screen.getByTestId("preview-ladder-rank-1").textContent).toBe("#1");
+    // All configured ranking slots render immutable ascending numbers (1., 2.), even when Rank 2 is unassigned
+    expect(screen.getByTestId("preview-ladder-rank-1").textContent).toBe("1.");
     expect(screen.getByTestId("preview-ladder-rank-1")).not.toHaveAttribute("data-active");
-    expect(screen.queryByTestId("preview-ladder-rank-2")).not.toBeInTheDocument();
+    expect(screen.getByTestId("preview-ladder-rank-2").textContent).toBe("2.");
 
     // Square 1:1 canvas check
     rerender(
@@ -410,7 +409,7 @@ describe("Milestone 4 Stage 3 Phase 2B — Main Ranking Preview Player & Stage C
     )) as HTMLVideoElement;
     expect(video2).toHaveAttribute("src", `senzmedia://localhost/${GRANT_B}`);
     // Both assigned ranking numbers remain persistently visible without active highlighting,
-    // while active clip label transitions from Clip A to Clip B!
+    // while active clip label transitions from #1 - Rank clip 01 to #2 - Rank clip 02!
     expect(screen.getByTestId("preview-ladder-rank-1")).toBeInTheDocument();
     expect(screen.getByTestId("preview-ladder-rank-2")).toBeInTheDocument();
     expect(screen.getByTestId("preview-active-clip-title").textContent).toBe("Clip B");

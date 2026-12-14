@@ -308,9 +308,12 @@ describe("Project-less Video Ranking temporary draft workflow and Save as Draft 
     fireEvent.blur(r1Top);
 
     await user.click(within(rank1Card).getByRole("tab", { name: "Video Title" }));
-    const r1Title = within(rank1Card).getByLabelText("Clip Title Overlay");
-    await user.type(r1Title, "Winner Clip");
-    fireEvent.blur(r1Title);
+    expect(within(rank1Card).getByTestId("rank-1-clip-label-editor").textContent).toBe(
+      "Rank clip 01",
+    );
+    await user.click(
+      within(rank1Card).getByRole("button", { name: "Increase Video Rank 1 title font size" }),
+    );
 
     // 5. Expand Rank 2, import Video B, and verify Rank 2 keeps independent defaults (0.0s, 5.0s, 100%)
     const rank2Card = screen.getByRole("article", { name: "Video Rank 2" });
@@ -327,8 +330,12 @@ describe("Project-less Video Ranking temporary draft workflow and Save as Draft 
     expect(within(rank2Card).getByLabelText("Video Rank 2 End at seconds")).toHaveValue(5);
     expect(within(rank2Card).getByLabelText("Video Rank 2 volume")).toHaveValue("100");
 
-    // 6. Reorder custom playback order (move #2 earlier so playback is #2 then #1)
-    await user.click(screen.getByRole("button", { name: "Move playback item #2 earlier" }));
+    // 6. Clicking Shuffle earlier already reversed the 2-clip playback order (#2 then #1);
+    // verify keyboard-accessible reordering via Sync All -> ArrowUp puts #2 first cleanly!
+    await user.click(screen.getByRole("button", { name: "Sync All" }));
+    const rank2OrderItem = screen.getByTestId("playback-order-item-temp-slot-2");
+    rank2OrderItem.focus();
+    fireEvent.keyDown(rank2OrderItem, { key: "ArrowUp" });
 
     // 7. Click Save as Draft -> opens project creation form pre-filled with draft title
     await user.click(screen.getByRole("button", { name: "Save as Draft" }));
@@ -360,9 +367,9 @@ describe("Project-less Video Ranking temporary draft workflow and Save as Draft 
                 start_us: 1_000_000,
                 end_us: 4_000_000,
                 volume: 0.6,
-                title_text: "Winner Clip",
                 properties: expect.objectContaining({
                   position: expect.objectContaining({ top: 20 }),
+                  title_style: expect.objectContaining({ font_size: 30 }),
                 }),
               }),
               expect.objectContaining({
@@ -453,7 +460,9 @@ describe("Project-less Video Ranking temporary draft workflow and Save as Draft 
     render(<VideoRankingPage />);
 
     const titleInput = screen.getByRole("textbox", { name: "Video Ranking Title" });
-    await user.clear(titleInput);
+    titleInput.focus();
+    fireEvent.keyDown(titleInput, { key: "a", metaKey: true });
+    fireEvent.keyDown(titleInput, { key: "Backspace" });
     await user.type(titleInput, "Updated Existing Draft");
 
     // Clicking Save as Draft on an active project calls save_project_draft (NEVER create_project_from_ranking_draft)
@@ -477,7 +486,7 @@ describe("Project-less Video Ranking temporary draft workflow and Save as Draft 
       expect(useProjectStore.getState().activeProject).toBeNull();
     });
     expect(screen.getByText("Unsaved Draft")).toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "Video Ranking Title" })).toHaveValue("");
+    expect(screen.getByRole("textbox", { name: "Video Ranking Title" })).toHaveTextContent("");
     expect(
       within(screen.getByRole("article", { name: "Video Rank 1" })).getByText("No clip loaded"),
     ).toBeInTheDocument();
@@ -485,7 +494,7 @@ describe("Project-less Video Ranking temporary draft workflow and Save as Draft 
     // Reopen saved project -> restores title, Project Media, ranking slots, and independent clip settings
     await useProjectStore.getState().openProject("proj-new-1");
     await waitFor(() => {
-      expect(screen.getByRole("textbox", { name: "Video Ranking Title" })).toHaveValue(
+      expect(screen.getByRole("textbox", { name: "Video Ranking Title" })).toHaveTextContent(
         "Updated Existing Draft",
       );
       const r1 = screen.getByRole("article", { name: "Video Rank 1" });

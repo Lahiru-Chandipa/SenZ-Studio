@@ -794,6 +794,7 @@ async fn project_service_creates_lists_opens_closes_and_persists_drafts_across_r
             name: Some("Top 3 Extreme Storms".to_string()),
             ranking_title: Some("Ranking the Top 3 Extreme Storms".to_string()),
             title_style: None,
+            project_settings: None,
             video_height_percent: Some(75),
             background_color: Some("#2B2A2A".to_string()),
             enable_caption: Some(true),
@@ -962,6 +963,7 @@ async fn project_service_rejects_invalid_names_duplicate_paths_and_unknown_ids()
             name: None,
             ranking_title: Some("Orphan".to_string()),
             title_style: None,
+            project_settings: None,
             video_height_percent: None,
             background_color: None,
             enable_caption: None,
@@ -1223,6 +1225,7 @@ async fn ranking_service_assigns_shared_asset_to_multiple_slots_with_independent
             font_size: 36,
             ..Default::default()
         },
+        background_override: None,
         animation_transition: ClipAnimationTransition {
             enter_animation: "pop".to_string(),
             transition_kind: "crossfade".to_string(),
@@ -1250,6 +1253,7 @@ async fn ranking_service_assigns_shared_asset_to_multiple_slots_with_independent
             font_size: 24,
             ..Default::default()
         },
+        background_override: None,
         animation_transition: ClipAnimationTransition {
             enter_animation: "fade".to_string(),
             transition_kind: "slide_left".to_string(),
@@ -1507,7 +1511,9 @@ async fn ranking_service_enforces_strict_project_isolation() {
 
 #[tokio::test]
 async fn phase_2d1_header_style_and_extended_clip_properties_persist_and_preserve_legacy_data() {
-    use senz_studio_lib::domain::ranking::RankingHeaderStyle;
+    use senz_studio_lib::domain::ranking::{
+        RankingHeaderStyle, RichTextDocument, RichTextLine, RichTextRun, RichTextRunStyle,
+    };
 
     let ws = IsolatedDbWorkspace::new("phase_2d1_composition_persistence");
     let service = make_isolated_project_service(&ws).await;
@@ -1525,13 +1531,49 @@ async fn phase_2d1_header_style_and_extended_clip_properties_persist_and_preserv
         .await
         .expect("create project");
 
-    // 1. Persist custom RankingHeaderStyle via save_project_draft
+    // 1. Persist custom RankingHeaderStyle with multi-line per-word rich_text via save_project_draft
+    let rich_header_doc = RichTextDocument {
+        schema_version: 1,
+        lines: vec![
+            RichTextLine {
+                runs: vec![
+                    RichTextRun {
+                        text: "Ranking ".to_string(),
+                        style: None,
+                    },
+                    RichTextRun {
+                        text: "funny".to_string(),
+                        style: Some(RichTextRunStyle {
+                            color: Some("#EF4444".to_string()),
+                            bold: Some(true),
+                            ..Default::default()
+                        }),
+                    },
+                ],
+            },
+            RichTextLine {
+                runs: vec![RichTextRun {
+                    text: "baby moments".to_string(),
+                    style: Some(RichTextRunStyle {
+                        color: Some("#FACC15".to_string()),
+                        ..Default::default()
+                    }),
+                }],
+            },
+        ],
+    };
+
     let custom_header = RankingHeaderStyle {
         enabled: true,
+        font_family: "Impact".to_string(),
         background_color: "#0F172A".to_string(),
         background_opacity: 80,
         blur_px: 14,
+        x_percent: 46,
+        y_percent: 4,
         width_percent: 72,
+        height_percent: 14,
+        corner_radius_px: 10,
         alignment: "right".to_string(),
         font_size: 34,
         bold: true,
@@ -1539,6 +1581,7 @@ async fn phase_2d1_header_style_and_extended_clip_properties_persist_and_preserv
         text_color: "#F8FAFC".to_string(),
         stroke_color: "#020617".to_string(),
         stroke_width: 3,
+        rich_text: Some(rich_header_doc),
         ..RankingHeaderStyle::default()
     };
 
@@ -1617,6 +1660,165 @@ async fn phase_2d1_header_style_and_extended_clip_properties_persist_and_preserv
         RankingClipProperties::from_json_validated(&reopened_slot_1.properties_json)
             .expect("parse reopened slot 1 props");
     assert_eq!(reopened_props, custom_props);
+
+    service.db_manager().shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn phase_2d5a_project_settings_clip_overrides_and_multiline_labels_persist_across_reopen() {
+    use senz_studio_lib::domain::ranking::{
+        CanvasBackgroundSettings, ClipBackgroundOverride, ProjectSettings, RankNumberPanelOverride,
+        RankingClipProperties, RankingNumberGlobalSettings, RankingNumberPanelLayout,
+        RichTextDocument, RichTextLine, RichTextRun, RichTextRunStyle,
+    };
+
+    let ws = IsolatedDbWorkspace::new("phase_2d5a_settings_roundtrip");
+    let service = make_isolated_project_service(&ws).await;
+
+    // 1. Create a new project with a custom canonical background color -> defaults to Solid mode
+    let created = service
+        .create_project(CreateProjectInput {
+            name: "Phase 2D-5A Settings Test".to_string(),
+            folder_slug: Some("phase-2d5a-settings".to_string()),
+            width: Some(1080),
+            height: Some(1920),
+            fps_num: Some(30),
+            fps_den: Some(1),
+            background_color: Some("#18202C".to_string()),
+        })
+        .await
+        .expect("create project");
+
+    let initial_settings = ProjectSettings::from_json_validated(&created.config.settings_json)
+        .expect("parse initial project settings");
+    assert_eq!(initial_settings.canvas_background.mode, "solid");
+    assert_eq!(created.config.background_color, "#18202C");
+
+    // 2. Save custom ProjectSettings (Blurred background + global ranking numbers) while preserving canonical color
+    let updated_settings = ProjectSettings {
+        schema_version: 1,
+        canvas_background: CanvasBackgroundSettings {
+            mode: "blurred".to_string(),
+            blur_intensity: 70,
+            fill_mode: "cover".to_string(),
+        },
+        ranking_numbers: RankingNumberGlobalSettings {
+            enabled: true,
+            font_family: "Impact".to_string(),
+            size_percent: 125,
+            color: "#38BDF8".to_string(),
+            bold: true,
+            stroke_enabled: true,
+            stroke_color: "#0F172A".to_string(),
+            stroke_width: 4,
+            panel: RankingNumberPanelLayout {
+                x_percent: 8,
+                y_percent: 24,
+                width_percent: 34,
+                height_percent: 52,
+                horizontal_align: "left".to_string(),
+                vertical_align: "top".to_string(),
+                row_spacing_px: 14,
+                proportional_scale: false,
+            },
+            active_highlight_mode: "pill".to_string(),
+            active_highlight_color: "#FACC15".to_string(),
+        },
+    };
+
+    service
+        .save_project_draft(SaveProjectDraftInput {
+            project_settings: Some(updated_settings.clone()),
+            ..Default::default()
+        })
+        .await
+        .expect("save project settings");
+
+    // 3. Persist per-clip background override, separate panel override, and multi-line rich-text clip label
+    let db = service
+        .db_manager()
+        .active_project()
+        .await
+        .expect("active db");
+    let slot_1_id = created.ranking_clips[0].id.clone();
+
+    let mut slot_props = RankingClipProperties {
+        background_override: Some(ClipBackgroundOverride {
+            inherit_global: false,
+            mode: Some("solid".to_string()),
+            solid_color: Some("#0A0F14".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    slot_props.number_appearance.inherit_global = Some(false);
+    slot_props.number_appearance.color = "#EF4444".to_string();
+    slot_props.number_appearance.panel_override = Some(RankNumberPanelOverride {
+        x_percent: Some(12),
+        y_percent: Some(26),
+        width_percent: Some(38),
+        height_percent: Some(50),
+    });
+    slot_props.title_style.rich_text = Some(RichTextDocument {
+        schema_version: 1,
+        lines: vec![
+            RichTextLine {
+                runs: vec![RichTextRun {
+                    text: "Line one".to_string(),
+                    style: Some(RichTextRunStyle {
+                        color: Some("#FFFFFF".to_string()),
+                        ..Default::default()
+                    }),
+                }],
+            },
+            RichTextLine {
+                runs: vec![RichTextRun {
+                    text: "Line two".to_string(),
+                    style: Some(RichTextRunStyle {
+                        color: Some("#FACC15".to_string()),
+                        ..Default::default()
+                    }),
+                }],
+            },
+        ],
+    });
+
+    RankingService::update_slot(
+        &db,
+        UpdateRankingClipInput {
+            clip_id: slot_1_id.clone(),
+            start_us: None,
+            end_us: None,
+            volume: None,
+            title_text: Some("Line one\nLine two".to_string()),
+            properties: Some(slot_props.clone()),
+        },
+    )
+    .await
+    .expect("update slot with multiline label & overrides");
+
+    // 4. Close and reopen -> verify exact persistence of settings, canonical color, overrides & multiline label
+    service.close_project().await.expect("close");
+    let reopened = service
+        .open_project(&created.config.id)
+        .await
+        .expect("reopen");
+
+    assert_eq!(reopened.config.background_color, "#18202C");
+    let reopened_settings = ProjectSettings::from_json_validated(&reopened.config.settings_json)
+        .expect("parse reopened project settings");
+    assert_eq!(reopened_settings, updated_settings);
+
+    let reopened_slot_1 = reopened
+        .ranking_clips
+        .iter()
+        .find(|c| c.id == slot_1_id)
+        .expect("slot 1 present");
+    assert_eq!(reopened_slot_1.title_text, "Line one\nLine two");
+    let reopened_props =
+        RankingClipProperties::from_json_validated(&reopened_slot_1.properties_json)
+            .expect("parse reopened props");
+    assert_eq!(reopened_props, slot_props);
 
     service.db_manager().shutdown().await.expect("shutdown");
 }

@@ -99,8 +99,11 @@ describe("rankingPreviewSequence — pure integer-microsecond assembled sequence
       { clipId: "slot-1", rankNumber: 1, reason: "empty", assetName: null },
       { clipId: "slot-2", rankNumber: 2, reason: "empty", assetName: null },
     ]);
-    // Unassigned slots must NOT render as active ranking numbers on the video frame
-    expect(sequence.ladderItems).toEqual([]);
+    // All configured slots STILL generate ascending ranking numbers even with 0 assigned media
+    expect(sequence.ladderItems.map((item) => ({ rankNumber: item.rankNumber, label: item.label, hasPlayableMedia: item.hasPlayableMedia }))).toEqual([
+      { rankNumber: 1, label: "1.", hasPlayableMedia: false },
+      { rankNumber: 2, label: "2.", hasPlayableMedia: false },
+    ]);
     expect(locateSequencePositionUs(sequence, 0)).toBeNull();
   });
 

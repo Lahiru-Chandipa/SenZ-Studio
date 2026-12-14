@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -15,8 +15,10 @@ import {
   type MediaAsset,
 } from "../../lib/schemas/media";
 import {
+  DEFAULT_PROJECT_SETTINGS,
   DEFAULT_RANKING_CLIP_PROPERTIES,
   parseRankingClipProperties,
+  type CanvasBackgroundSettings,
   type RankingClip,
   type RankingClipProperties,
 } from "../../lib/schemas/ranking";
@@ -97,6 +99,8 @@ function draftFromClip(
 
 interface RankingClipCardProps {
   rankNumber: number;
+  /** Total ranking slot count for default Y preview calculations */
+  totalSlots?: number;
   defaultExpanded?: boolean;
   /** True when this slot is the active selected slot driving the Clip Monitor */
   isSelected?: boolean;
@@ -110,6 +114,10 @@ interface RankingClipCardProps {
   assignedAsset?: MediaAsset | null;
   /** All assets available in the current session/project */
   projectAssets?: readonly MediaAsset[];
+  /** Project-wide canvas background settings for displaying inheritance status */
+  globalBackground?: CanvasBackgroundSettings;
+  /** Project-wide canvas solid background hex color */
+  globalBackgroundColor?: string;
   canMoveUp?: boolean;
   canMoveDown?: boolean;
   canDelete?: boolean;
@@ -120,8 +128,9 @@ interface RankingClipCardProps {
   registerFlushPendingSave?: (clipId: string, flushFn: () => Promise<void>) => () => void;
 }
 
-export function RankingClipCard({
+export const RankingClipCard = memo(function RankingClipCard({
   rankNumber,
+  totalSlots = 5,
   defaultExpanded = true,
   isSelected = true,
   projectId = null,
@@ -129,6 +138,8 @@ export function RankingClipCard({
   isTemporarySession = false,
   assignedAsset = null,
   projectAssets = [],
+  globalBackground = DEFAULT_PROJECT_SETTINGS.canvas_background,
+  globalBackgroundColor = "#2B2A2A",
   canMoveUp = false,
   canMoveDown = false,
   canDelete = false,
@@ -143,6 +154,7 @@ export function RankingClipCard({
     !isTemporarySession && clip ? Boolean(s.mutatingSlotIds[clip.id]) : false,
   );
   const updateRankingSlot = useProjectStore((s) => s.updateRankingSlot);
+  const patchRankingSlotLocal = useProjectStore((s) => s.patchRankingSlotLocal);
   const updateDraftSlot = useDraftRankingStore((s) => s.updateSlot);
 
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -184,7 +196,21 @@ export function RankingClipCard({
 
   const isDirtyRef = useRef(false);
   const commitSeqRef = useRef(0);
+  const debouncedCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastNonZeroVolumeRef = useRef<number>(draft.volumePercent > 0 ? draft.volumePercent : 100);
+
+  const clearDebouncedCommit = useCallback(() => {
+    if (debouncedCommitTimerRef.current !== null) {
+      clearTimeout(debouncedCommitTimerRef.current);
+      debouncedCommitTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearDebouncedCommit();
+    };
+  }, [clearDebouncedCommit]);
   const lastSlotMediaKeyRef = useRef<string>(
     clip ? `${clip.id}:${clip.media_asset_id ?? ""}` : "no-clip",
   );
@@ -273,9 +299,19 @@ export function RankingClipCard({
       const normalizedBadgeColor = HEX_COLOR_RE.test(next.properties.number_appearance.color.trim())
         ? next.properties.number_appearance.color.trim().toUpperCase()
         : DEFAULT_RANKING_CLIP_PROPERTIES.number_appearance.color;
+      const normalizedBadgeStrokeColor = HEX_COLOR_RE.test(
+        next.properties.number_appearance.stroke_color.trim(),
+      )
+        ? next.properties.number_appearance.stroke_color.trim().toUpperCase()
+        : DEFAULT_RANKING_CLIP_PROPERTIES.number_appearance.stroke_color;
       const normalizedTitleColor = HEX_COLOR_RE.test(next.properties.title_style.color.trim())
         ? next.properties.title_style.color.trim().toUpperCase()
         : DEFAULT_RANKING_CLIP_PROPERTIES.title_style.color;
+      const normalizedTitleStrokeColor = HEX_COLOR_RE.test(
+        next.properties.title_style.stroke_color.trim(),
+      )
+        ? next.properties.title_style.stroke_color.trim().toUpperCase()
+        : DEFAULT_RANKING_CLIP_PROPERTIES.title_style.stroke_color;
 
       const sanitizedProps: RankingClipProperties = {
         ...next.properties,
@@ -287,10 +323,12 @@ export function RankingClipCard({
               ? next.properties.number_appearance.label_override.trim()
               : null,
           color: normalizedBadgeColor,
+          stroke_color: normalizedBadgeStrokeColor,
         },
         title_style: {
           ...next.properties.title_style,
           color: normalizedTitleColor,
+          stroke_color: normalizedTitleStrokeColor,
         },
       };
 
@@ -305,6 +343,7 @@ export function RankingClipCard({
       };
 
       const commitSeq = ++commitSeqRef.current;
+      clearDebouncedCommit();
       isDirtyRef.current = false;
 
       if (isTemporarySession) {
@@ -366,20 +405,68 @@ export function RankingClipCard({
         }));
       }
     },
-    [clip, isTemporarySession, sourceDurationLimitUs, updateDraftSlot, updateRankingSlot],
+    [
+      clearDebouncedCommit,
+      clip,
+      isTemporarySession,
+      sourceDurationLimitUs,
+      updateDraftSlot,
+      updateRankingSlot,
+    ],
   );
 
-  // Register flush hook so clicking "Save as Draft" commits any unblurred slot edits first
+  const scheduleDebouncedCommit = useCallback(() => {
+    clearDebouncedCommit();
+    debouncedCommitTimerRef.current = setTimeout(() => {
+      debouncedCommitTimerRef.current = null;
+      if (isDirtyRef.current) {
+        void commitSlotState();
+      }
+    }, 350);
+  }, [clearDebouncedCommit, commitSlotState]);
+
+  const flushDebouncedLabelEdit = useCallback(() => {
+    if (debouncedCommitTimerRef.current !== null) {
+      clearDebouncedCommit();
+      if (isDirtyRef.current) {
+        void commitSlotState();
+      }
+    }
+  }, [clearDebouncedCommit, commitSlotState]);
+
+  const syncLivePreview = useCallback(
+    (patch: { titleText?: string; properties?: RankingClipProperties }) => {
+      if (!clip) {
+        return;
+      }
+      if (isTemporarySession) {
+        updateDraftSlot({
+          clip_id: clip.id,
+          ...(patch.titleText !== undefined ? { title_text: patch.titleText } : {}),
+          ...(patch.properties !== undefined ? { properties: patch.properties } : {}),
+        });
+        return;
+      }
+      patchRankingSlotLocal(clip.id, {
+        ...(patch.titleText !== undefined ? { title_text: patch.titleText } : {}),
+        ...(patch.properties !== undefined ? { properties: patch.properties } : {}),
+      });
+    },
+    [clip, isTemporarySession, patchRankingSlotLocal, updateDraftSlot],
+  );
+
+  // Register flush hook so clicking "Save as Draft" commits any unblurred or debounced slot edits first
   useEffect(() => {
     if (!clip || !registerFlushPendingSave) {
       return;
     }
     return registerFlushPendingSave(clip.id, async () => {
+      clearDebouncedCommit();
       if (isDirtyRef.current) {
         await commitSlotState();
       }
     });
-  }, [clip, commitSlotState, registerFlushPendingSave]);
+  }, [clearDebouncedCommit, clip, commitSlotState, registerFlushPendingSave]);
 
   const { startUs: parsedStartUs, endUs: parsedEndUs } = resolveLiveTrimUs({
     startText: draft.startSecText,
@@ -965,24 +1052,41 @@ export function RankingClipCard({
             </span>
           </div>
 
-          {/* 6 Horizontal Clip Configuration Tabs matching Screenshot 5 */}
+          {/* 7 Horizontal Clip Configuration Tabs */}
           <RankingClipConfigTabs
             rankNumber={rankNumber}
+            totalSlots={totalSlots}
             isPersisted={isPersisted}
             titleText={draft.titleText}
             properties={draft.properties}
-            onTitleChange={(nextTitle) => {
-              isDirtyRef.current = true;
-              setDraft((prev) => ({ ...prev, titleText: nextTitle }));
-            }}
+            globalBackground={globalBackground}
+            globalBackgroundColor={globalBackgroundColor}
             onPropertiesChange={(nextProps) => {
               isDirtyRef.current = true;
               setDraft((prev) => ({ ...prev, properties: nextProps }));
+              syncLivePreview({ properties: nextProps });
             }}
+            onClipLabelEdit={(nextTitleText, nextProps, commitMode) => {
+              isDirtyRef.current = true;
+              setDraft((prev) => ({
+                ...prev,
+                titleText: nextTitleText,
+                properties: nextProps,
+              }));
+              syncLivePreview({ titleText: nextTitleText, properties: nextProps });
+              if (commitMode === "immediate") {
+                void commitSlotState({ titleText: nextTitleText, properties: nextProps });
+              } else if (!isTemporarySession) {
+                scheduleDebouncedCommit();
+              } else {
+                isDirtyRef.current = false;
+              }
+            }}
+            onFlushLabelEdit={flushDebouncedLabelEdit}
             onCommit={(override) => void commitSlotState(override)}
           />
         </div>
       ) : null}
     </article>
   );
-}
+});

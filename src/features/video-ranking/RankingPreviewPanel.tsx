@@ -1,6 +1,10 @@
 import { HelpCircle, Maximize, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { formatTimecodeUs, type MediaAsset } from "../../lib/schemas/media";
-import type { RankingClip, RankingHeaderStyle } from "../../lib/schemas/ranking";
+import type {
+  ProjectSettings,
+  RankingClip,
+  RankingHeaderStyle,
+} from "../../lib/schemas/ranking";
 import { RankingPreviewStage } from "./RankingPreviewStage";
 import { useRankingPreviewPlayer } from "./useRankingPreviewPlayer";
 
@@ -14,9 +18,9 @@ export interface RankingPreviewPanelProps {
   videoHeightPercent?: number;
   rankingTitle?: string;
   headerStyle?: Partial<RankingHeaderStyle> | null;
+  projectSettings?: Partial<ProjectSettings> | null;
   customPlaybackOrder?: boolean;
   playbackMode?: "manual" | "shuffle";
-  shuffleNonce?: number;
   clips?: readonly RankingClip[];
   assetsById?: ReadonlyMap<string, MediaAsset>;
   projectId?: string | null;
@@ -31,9 +35,9 @@ export function RankingPreviewPanel({
   videoHeightPercent = 80,
   rankingTitle = "",
   headerStyle = null,
+  projectSettings = null,
   customPlaybackOrder = false,
   playbackMode = "manual",
-  shuffleNonce = 0,
   clips = [],
   assetsById = EMPTY_ASSETS_MAP,
   projectId = null,
@@ -44,7 +48,6 @@ export function RankingPreviewPanel({
     assetsById,
     customPlaybackOrder,
     playbackMode,
-    shuffleNonce,
     projectId,
     isTemporarySession,
   });
@@ -82,8 +85,10 @@ export function RankingPreviewPanel({
           videoHeightPercent={videoHeightPercent}
           rankingTitle={rankingTitle}
           headerStyle={headerStyle}
+          projectSettings={projectSettings}
           sequence={player.sequence}
           activeSegment={player.activeSegment}
+          segmentTransitionNonce={player.segmentTransitionNonce}
           isPlaying={player.isPlaying}
           isBuffering={player.isBuffering}
           resolutionStatus={player.resolutionStatus}

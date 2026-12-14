@@ -87,15 +87,25 @@ Verify these end-to-end scenarios inside `pnpm tauri dev` (real macOS WKWebView)
    - [ ] Assign 3+ real clips (mix `MP4`/`MOV` and a still image `.png`/`.jpg`) with non-zero `Start at` and `End at` values (including a 1+ GB video).
    - [ ] Click **Play** in the right-side Main Preview panel: verify clips play sequentially in order, cut cleanly at each clip's `End at` without audio bleed, still images hold for `3.0s` (or custom trim), and playback stops cleanly at the final assembled duration.
    - [ ] Click **Play** again from the end and verify clean restart from `0:00`.
-3. **Same-Asset Consecutive Slots:**
-   - [ ] Assign the same video to `Video Rank 1` (`1.0s–3.0s`) and `Video Rank 2` (`6.0s–9.0s`) with different volumes and titles.
-   - [ ] Confirm smooth transition from Rank 1 to Rank 2 without reload stall, applying Rank 2's trim, volume, active rank highlight, and clip title.
-4. **Ordering & Shuffle:**
-   - [ ] Reorder clips in **Playback Order** (e.g., `#3 → #2 → #1` countdown) and confirm Main Preview plays in that exact order while the left-side ranking ladder stays `1., 2., 3.` with the active rank highlighted as playback moves (`3.` → `2.` → `1.`).
-   - [ ] Toggle **Shuffle** and click **Shuffle** again; confirm playback follows the shuffled sequence and editing a clip's volume/title does NOT re-shuffle unexpectedly.
-5. **Canvas Aspect Ratio, `object-contain`, Overlays & Volume/Mute:**
-   - [ ] Test `9:16`, `16:9`, and `1:1` projects: verify true aspect ratio, `object-contain` (never stretched/cropped), live **Background** color, **Video height**, **Size & Position**, **Video Ranking Title**, **Number Appearance**, and **Clip Title**.
-   - [ ] Confirm per-clip volume (`0–100%`) and per-clip Mute apply independently; confirm Main Preview's bottom Mute icon silences preview audio without mutating persisted slot mute states.
+3. **Same-Asset Consecutive Slots & Smooth Video-to-Video Cuts:**
+   - [ ] Assign the same video to `Video Rank 1` (`1.0s–3.0s`) and `Video Rank 2` (`6.0s–9.0s`) with different volumes and typography styles.
+   - [ ] Confirm smooth transition from Rank 1 to Rank 2 without reload stall, applying Rank 2's trim, volume, and single-line `#2 - Rank clip 02` active clip label while all assigned ranking numbers remain unchanged.
+   - [ ] Play 5 distinct assigned video clips sequentially and confirm zero `"Loading preview..."` flash or premature buffering spinner on fast local SSD cuts.
+4. **Ranking Identity, Generated Labels, Drag-and-Drop & Persisted Random Shuffle:**
+   - [ ] Confirm **Playback Order** lists 5 clips with circular playback positions `1..5` and generated labels `#1 - Rank clip 01` .. `#5 - Rank clip 05` (with zero up/down row buttons).
+   - [ ] Drag a row to a new position with pointer drag-and-drop and also test keyboard `ArrowUp` / `ArrowDown` on a focused row; confirm circular playback positions recalculate `1..5` while `#N - Rank clip NN` labels and permanent `rank_number` never change, and Main Preview plays in the exact reordered sequence.
+   - [ ] Click **Shuffle** multiple times; confirm visibly distinct random orders each click, immediate update in both **Playback Order** and Main Preview, persistent ranking numbers `1..5` on the video frame with ZERO active-rank highlighting, and active clip label swapping `#N - Rank clip NN` on every segment transition.
+   - [ ] Save, close, and reopen the project; confirm shuffled playback order, permanent ranks, and all style settings restore identically.
+5. **Canvas Aspect Ratio, Video Height, `object-contain`, Rich-Text Header Bar, Active Clip Label Formatting, Uncapped Sizing & Zero-Lag Live Editing:**
+   - [ ] Clear **Video height** (`100` → type `80`, `65`, `100`) without mid-keystroke snapping; verify symmetrical top/bottom spacing at `80%`, full canvas height at `100%`, and bottom transport bar overlaid cleanly without shrinking canvas height.
+   - [ ] In **Video Ranking Title**, type `"Ranking funny"`, press **Enter** to create a genuine second line `"baby moments"`, select individual words (`"funny"` → red, `"baby"` → yellow, `"Ranking"` / `"moments"` → white), toggle Bold/Italic and Font Family, insert an emoji at the caret, test Undo/Redo (`Cmd+Z` / `Cmd+Shift+Z` and toolbar buttons), and verify **Main Preview** matches the exact multi-line breaks, per-word colors, typography, alignment, and smooth antialiased stroke.
+   - [ ] Test Header Bar Layout & Style (`X`, `Y`, `Width`, `Height`, `Backdrop`, `Opacity`, `Blur`, `Radius`); confirm multi-line titles expand header height cleanly without clipping or resizing/distorting the video, and the project name NEVER appears inside the video frame.
+   - [ ] In each slot's **Video Title** tab, verify the generated label (`#1 - Rank clip 01`, `#2 - Rank clip 02`, …) cannot be replaced with custom text (typing/Backspace/Enter cannot alter characters), select individual words (`"#1"`, `"Rank"`, `"clip"`) and apply different colors / font family / font size / bold / italic, verify **Main Preview** renders the exact same per-word styling only when that slot is active, then click **Reset Formatting** and verify defaults restore cleanly.
+   - [ ] In each slot's **Number Appearance** tab, verify there is NO editable `Rank Label` input (read-only locked `1.`, `2.`, ... identity), legacy saved `label_override` values never replace actual numbers, and independent X/Y positioning (+ Auto Y reset), Number Size, Number Color, Bold, and smooth Number Stroke Color & Thickness persist independently per slot.
+   - [ ] Push numeric controls all the way to their maxima: Header Font Size (`55px` → `96px`), Clip Label Font Size (`52px` → `120px`), and Ranking Number Size (`170%` → `200%`); verify **Main Preview** visibly continues growing at every step with zero hidden cap.
+   - [ ] While **Main Preview** is actively playing video, type multi-line text in **Video Ranking Title**, recolor selected words, adjust font sizes, and format words in the **Video Title** tab; verify smooth continuous playback with ZERO decoder restart, ZERO audio stutter/pause, and ZERO `"Loading preview..."` flicker.
+   - [ ] Save, close, and reopen the project; verify multi-line rich-text title runs, per-word colors, Active Clip Label word formatting, and all numeric/header settings persist identically.
+   - [ ] Test `9:16`, `16:9`, and `1:1` projects (`object-contain`, never stretched/cropped) and per-clip volume (`0–100%`) / per-clip Mute / Main Preview master Mute.
 6. **Assembled Scrubbing, Pause/Resume & Fullscreen:**
    - [ ] Pause mid-clip and resume (must resume in place without rewinding to `Start at`).
    - [ ] Scrub forward and backward across clip boundaries (both paused and playing) and test `Home` / `End` keys and Fullscreen toggle.
@@ -109,6 +119,22 @@ Verify these end-to-end scenarios inside `pnpm tauri dev` (real macOS WKWebView)
    - [ ] Replace an assigned slot's asset while playing → playback stops and loads the replacement cleanly.
    - [ ] Test an `MKV` (`Preview Unsupported`) or moved/missing file: shows honest fallback when alone, or skips cleanly with a non-blocking status pill when other playable clips exist.
    - [ ] Switch projects via **Recently Created** and close the active project while playing → old playback stops cleanly with zero stale audio/video leak.
+
+9. **Stage 2D-5B-R Manual macOS WKWebView Verification Checklist (Blurred Background, Transitions & Editable Clip Labels):**
+   - [ ] **1. Empty-canvas slots:** Open a project/draft with 4 unassigned slots → confirm `1., 2., 3., 4.`, ranking header, and canvas background are visible with a non-blocking import hint.
+   - [ ] **2. Solid → Blurred while paused:** Assign a landscape (`16:9`) or `80%`-height video to Rank 1, stay paused, and click **General Setting → Canvas Background → Blurred** → confirm the active video's blurred backdrop fills the canvas behind the sharp `object-contain` foreground immediately (without needing to press Play).
+   - [ ] **3. Blur intensity & modes:** Drag **Blur Intensity** (`0–100%`) and test presets (`25%`, `50%`, `75%`, `100%`), then switch **Solid** (with color swatches/picker), **Original**, and **Reset** → confirm live updates with zero flicker.
+   - [ ] **4. Video → Video transition:** Assign two distinct videos to Rank 1 and Rank 2, enable **Blurred**, play sequentially → confirm blurred background smoothly updates from Video 1 to Video 2 with zero frozen/stale frames and zero doubled audio.
+   - [ ] **5. Video → Image → Video transition:** Insert a still image (`.png`/`.jpg`) as Rank 2 between two videos → confirm blurred image backdrop renders on Rank 2 and video mirroring resumes cleanly on Rank 3.
+   - [ ] **6. Same-asset consecutive transition:** Assign the same video to Rank 1 (`0s–3s`) and Rank 2 (`6s–9s`) → confirm blurred background updates cleanly to the `6s` frame at the cut.
+   - [ ] **7. Scrubbing & Pause/Resume:** Scrub while paused and while playing in Blurred mode → confirm blurred background stays frame-synchronized on every seek and pauses cleanly.
+   - [ ] **8. Per-clip Background override:** Open Rank 2's **Background** tab, turn OFF **Inherit Global**, pick a distinct mode/blur/color, verify Rank 2 uses its override while Rank 1 keeps Global, then click **Reset to Global**.
+   - [ ] **9. Editable multi-line Clip Label:** Open Rank 1's **Video Title** tab → confirm default text is `Rank clip 01` (never `#1 - Rank clip 01`). Type multi-line text using **Enter**, format individual words with different colors/Bold/Italic/Font Family/Font Size, test alignment (`Left`/`Center`/`Right`), insert an Emoji, and test **Undo/Redo**.
+   - [ ] **10. Reset Formatting vs. Reset Label:** Click **Reset Formatting** → confirm edited multi-line text is preserved while styles reset. Click **Reset Label** → confirm label restores to `Rank clip 01`.
+   - [ ] **11. Live editing during playback:** While Main Preview is playing, type and recolor words in Clip Label → confirm live preview updates instantaneously with zero decoder restart, zero audio stutter, and zero `"Loading preview..."` flash.
+   - [ ] **12. Ranking Number independence:** Edit, hide (**Show** toggle OFF), or clear Clip Labels and click **Shuffle** → confirm Ranking Numbers `1., 2., 3., 4.` remain intact, independent, and unaffected.
+   - [ ] **13. Persistence across close/reopen:** Click **Save as Draft**, close the project, and reopen it → confirm Canvas Background mode/blur/color, per-clip background overrides, and multi-line rich-text Clip Labels restore identically.
+   - [ ] **14. Aspect ratios & single-owner playback:** Verify Blurred mode & Clip Labels across `9:16`, `16:9`, and `1:1` projects and confirm Clip Monitor ↔ Main Preview mutual exclusion still pauses the other surface immediately.
 
 ---
 

@@ -1,17 +1,14 @@
-import {
-  ArrowDown,
-  ArrowUp,
-  Check,
-  GripVertical,
-  Info,
-  ListOrdered,
-  Shuffle,
-} from "lucide-react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, GripVertical, Info, ListOrdered, Shuffle } from "lucide-react";
 import { ToggleSwitch } from "../../components/ui/ToggleSwitch";
+import {
+  createRandomShuffledClipOrder,
+  formatGeneratedRankClipLabel,
+} from "../../lib/composition/rankingComposition";
 import type { MediaAsset } from "../../lib/schemas/media";
 import type { RankingClip } from "../../lib/schemas/ranking";
 
-interface PlaybackOrderSectionProps {
+export interface PlaybackOrderSectionProps {
   customPlaybackOrder: boolean;
   playbackMode: "manual" | "shuffle";
   disabled?: boolean;
@@ -22,7 +19,44 @@ interface PlaybackOrderSectionProps {
   onReorderPlaybackOrder?: ((orderedClipIds: readonly string[]) => void) | undefined;
 }
 
-export function PlaybackOrderSection({
+interface DragReorderState {
+  draggingId: string;
+  startIndex: number;
+  overIndex: number;
+}
+
+function reorderIds(ids: readonly string[], fromIndex: number, toIndex: number): string[] {
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= ids.length ||
+    toIndex >= ids.length ||
+    fromIndex === toIndex
+  ) {
+    return [...ids];
+  }
+  const next = [...ids];
+  const [moved] = next.splice(fromIndex, 1);
+  if (moved !== undefined) {
+    next.splice(toIndex, 0, moved);
+  }
+  return next;
+}
+
+/**
+ * Global Section 3 — Playback Order.
+ *
+ * Semantics:
+ * - `customPlaybackOrder === false`: Main Preview plays in canonical rank order (`1..N`)
+ *   without discarding the previously persisted custom `playback_order` sequence.
+ * - `customPlaybackOrder === true` + `manual`: Drag-and-drop or Arrow keys reorder `playback_order`
+ *   while preserving permanent `rank_number` identities and clip labels.
+ * - `customPlaybackOrder === true` + `shuffle`: Generates a crypto-random distinct permutation
+ *   persisted to `playback_order` (`updateRankNumbers = false`) without mutating permanent ranks.
+ * - `Sync All`: Aligns `playback_order` back to canonical rank order (`1..N`) without altering
+ *   permanent rank numbers, media assignments, or clip labels.
+ */
+export const PlaybackOrderSection = memo(function PlaybackOrderSection({
   customPlaybackOrder,
   playbackMode,
   disabled = false,
@@ -32,24 +66,43 @@ export function PlaybackOrderSection({
   onPlaybackModeChange,
   onReorderPlaybackOrder,
 }: PlaybackOrderSectionProps) {
-  const clipsByPlaybackOrder = [...rankingClips].sort(
-    (a, b) => a.playback_order - b.playback_order,
+  const clipsByPlaybackOrder = useMemo(
+    () =>
+      [...rankingClips].sort(
+        (a, b) => a.playback_order - b.playback_order || a.rank_number - b.rank_number,
+      ),
+    [rankingClips],
   );
   const hasClips = clipsByPlaybackOrder.length > 0;
+  const canReorder = Boolean(onReorderPlaybackOrder) && !disabled && clipsByPlaybackOrder.length > 1;
 
-  const handleMoveRow = (index: number, delta: -1 | 1) => {
-    if (!onReorderPlaybackOrder) {
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [dragState, setDragState] = useState<DragReorderState | null>(null);
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  const stopActiveDrag = useCallback(() => {
+    if (dragCleanupRef.current) {
+      dragCleanupRef.current();
+      dragCleanupRef.current = null;
+    }
+    setDragState(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopActiveDrag();
+    };
+  }, [stopActiveDrag]);
+
+  const handleShuffleClick = () => {
+    onPlaybackModeChange("shuffle");
+    if (!onReorderPlaybackOrder || clipsByPlaybackOrder.length < 2) {
       return;
     }
-    const target = index + delta;
-    if (target < 0 || target >= clipsByPlaybackOrder.length) {
-      return;
-    }
-    const ids = clipsByPlaybackOrder.map((clip) => clip.id);
-    const currentId = ids[index]!;
-    ids[index] = ids[target]!;
-    ids[target] = currentId;
-    onReorderPlaybackOrder(ids);
+    const currentIds = clipsByPlaybackOrder.map((clip) => clip.id);
+    const shuffledIds = createRandomShuffledClipOrder(currentIds, currentIds);
+    onReorderPlaybackOrder(shuffledIds);
   };
 
   const handleSyncAll = () => {
@@ -60,6 +113,103 @@ export function PlaybackOrderSection({
       .sort((a, b) => a.rank_number - b.rank_number)
       .map((clip) => clip.id);
     onReorderPlaybackOrder(orderedByRank);
+  };
+
+  const handleRowPointerDown = (
+    event: React.PointerEvent<HTMLDivElement>,
+    clipId: string,
+    startIndex: number,
+  ) => {
+    if (event.button !== 0 || !canReorder || !onReorderPlaybackOrder) {
+      return;
+    }
+    event.preventDefault();
+    stopActiveDrag();
+
+    const orderedIdsSnapshot = clipsByPlaybackOrder.map((clip) => clip.id);
+    let currentOverIndex = startIndex;
+    let dragActivated = false;
+    const startClientY = event.clientY;
+
+    const computeTargetIndex = (clientY: number): number => {
+      let target = orderedIdsSnapshot.length - 1;
+      for (let i = 0; i < orderedIdsSnapshot.length; i += 1) {
+        const id = orderedIdsSnapshot[i]!;
+        const node = rowRefs.current.get(id);
+        if (!node) {
+          continue;
+        }
+        const rect = node.getBoundingClientRect();
+        const midpoint = rect.top + rect.height / 2;
+        if (clientY < midpoint) {
+          target = i;
+          break;
+        }
+      }
+      return Math.max(0, Math.min(orderedIdsSnapshot.length - 1, target));
+    };
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      moveEvent.preventDefault();
+      const nextOver = computeTargetIndex(moveEvent.clientY);
+      if (
+        !dragActivated &&
+        (Math.abs(moveEvent.clientY - startClientY) >= 4 || nextOver !== startIndex)
+      ) {
+        dragActivated = true;
+      }
+      if (dragActivated) {
+        currentOverIndex = nextOver;
+        setDragState({ draggingId: clipId, startIndex, overIndex: nextOver });
+      }
+    };
+
+    const handlePointerUp = (upEvent: PointerEvent) => {
+      const finalOver = dragActivated ? computeTargetIndex(upEvent.clientY) : currentOverIndex;
+      stopActiveDrag();
+      if (finalOver !== startIndex) {
+        const nextIds = reorderIds(orderedIdsSnapshot, startIndex, finalOver);
+        onReorderPlaybackOrder(nextIds);
+      }
+    };
+
+    const handlePointerCancel = () => {
+      stopActiveDrag();
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerCancel);
+
+    dragCleanupRef.current = () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerCancel);
+    };
+  };
+
+  const handleRowKeyDown = (
+    event: React.KeyboardEvent<HTMLDivElement>,
+    clipId: string,
+    index: number,
+  ) => {
+    if (!canReorder || !onReorderPlaybackOrder) {
+      return;
+    }
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") {
+      return;
+    }
+    const target = event.key === "ArrowUp" ? index - 1 : index + 1;
+    if (target < 0 || target >= clipsByPlaybackOrder.length) {
+      return;
+    }
+    event.preventDefault();
+    const ids = clipsByPlaybackOrder.map((clip) => clip.id);
+    const nextIds = reorderIds(ids, index, target);
+    onReorderPlaybackOrder(nextIds);
+    requestAnimationFrame(() => {
+      rowRefs.current.get(clipId)?.focus();
+    });
   };
 
   return (
@@ -73,11 +223,16 @@ export function PlaybackOrderSection({
           <h2 className="text-[12.5px] leading-4 font-semibold text-[var(--text-primary)]">
             Playback Order
           </h2>
-          <Info
-            className="h-3.5 w-3.5 text-[var(--text-muted)]"
-            strokeWidth={1.6}
-            aria-hidden="true"
-          />
+          <button
+            type="button"
+            aria-label="Playback order help"
+            aria-expanded={helpOpen}
+            title="Controls assembled preview playback sequence without changing permanent ranking numbers"
+            onClick={() => setHelpOpen((prev) => !prev)}
+            className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--border-focus)]"
+          >
+            <Info className="h-3.5 w-3.5" strokeWidth={1.65} aria-hidden="true" />
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -93,7 +248,23 @@ export function PlaybackOrderSection({
         </div>
       </div>
 
-      {/* Expanded Playback Order controls matching Screenshot 4 */}
+      {/* Collapsible Help Explanation */}
+      {helpOpen ? (
+        <div
+          role="note"
+          data-testid="playback-order-help-note"
+          className="mt-2.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-[10.5px] leading-4 text-[var(--text-secondary)]"
+        >
+          Changing playback order controls the sequence clips play in Preview without changing
+          permanent ranking numbers (<span className="font-mono-code text-[var(--text-primary)]">1..N</span>) or clip labels. Turning off{" "}
+          <span className="font-medium text-[var(--text-primary)]">Custom Playback Order</span>{" "}
+          plays in default rank order while preserving your saved custom sequence.{" "}
+          <span className="font-medium text-[var(--text-primary)]">Sync All</span> aligns custom
+          playback positions back to Video Rank 1..N.
+        </div>
+      ) : null}
+
+      {/* Expanded Custom Playback Order Controls vs Default Rank Order Summary */}
       {customPlaybackOrder ? (
         <div className="mt-3.5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -118,7 +289,7 @@ export function PlaybackOrderSection({
                 type="button"
                 disabled={disabled}
                 aria-pressed={playbackMode === "shuffle"}
-                onClick={() => onPlaybackModeChange("shuffle")}
+                onClick={handleShuffleClick}
                 className={[
                   "inline-flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[11.5px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)]",
                   playbackMode === "shuffle"
@@ -136,7 +307,7 @@ export function PlaybackOrderSection({
               type="button"
               disabled={disabled || !hasClips || !onReorderPlaybackOrder}
               onClick={handleSyncAll}
-              title="Sync playback order to match Video Rank 1..N"
+              title="Reset playback sequence to match Video Rank 1..N without changing clip labels or ranks"
               className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 text-[11.5px] font-medium text-[var(--accent-primary-bright)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-60"
             >
               <ListOrdered className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
@@ -144,29 +315,68 @@ export function PlaybackOrderSection({
             </button>
           </div>
 
-          {/* Green confirmation strip matching Screenshot 4 */}
-          <div className="flex items-center gap-2 rounded-[8px] border border-[var(--status-success-border)] bg-[var(--status-success-subtle)] px-3 py-2 text-[11.5px] font-medium text-[var(--status-success)]">
-            <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
-            <span>
-              All {clipsByPlaybackOrder.length}{" "}
-              {clipsByPlaybackOrder.length === 1 ? "clip" : "clips"} in order
-            </span>
+          {/* Ordering Status Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--status-success-border)] bg-[var(--status-success-subtle)] px-3 py-2 text-[11.5px] font-medium text-[var(--status-success)]">
+            <div className="flex items-center gap-2">
+              <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+              <span>
+                All {clipsByPlaybackOrder.length}{" "}
+                {clipsByPlaybackOrder.length === 1 ? "clip" : "clips"} in order
+              </span>
+              <span className="rounded-full border border-[var(--status-success-border)] bg-black/20 px-1.5 py-0.5 text-[9.5px] uppercase tracking-wide">
+                {playbackMode === "shuffle" ? "Shuffled" : "Manual"}
+              </span>
+            </div>
+            {canReorder ? (
+              <span className="text-[10.5px] font-normal text-[var(--status-success)]/85">
+                Drag or use Arrow keys to reorder
+              </span>
+            ) : null}
           </div>
 
-          {/* Clip order rows */}
-          <div className="space-y-2">
+          {/* Draggable + Keyboard-Accessible Clip Sequence Rows */}
+          <div role="list" aria-label="Playback order items" className="space-y-2">
             {clipsByPlaybackOrder.map((clip, index) => {
-              const asset = clip.media_asset_id ? assetsById?.get(clip.media_asset_id) : undefined;
-              const descriptor =
-                clip.title_text.trim().length > 0
-                  ? clip.title_text.trim()
-                  : asset
-                    ? asset.display_name
-                    : "No media assigned";
+              const generatedLabel = formatGeneratedRankClipLabel(clip.rank_number);
+              const assignedAsset =
+                clip.media_asset_id && assetsById
+                  ? (assetsById.get(clip.media_asset_id) ?? null)
+                  : null;
+              const isDragging = dragState?.draggingId === clip.id;
+              const isDropTarget =
+                dragState !== null &&
+                dragState.draggingId !== clip.id &&
+                dragState.overIndex === index;
+
               return (
                 <div
                   key={clip.id}
-                  className="flex items-center justify-between gap-2 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-[12px]"
+                  ref={(node) => {
+                    if (node) {
+                      rowRefs.current.set(clip.id, node);
+                    } else {
+                      rowRefs.current.delete(clip.id);
+                    }
+                  }}
+                  role="listitem"
+                  tabIndex={canReorder ? 0 : undefined}
+                  data-testid={`playback-order-item-${clip.id}`}
+                  data-rank-number={clip.rank_number}
+                  data-playback-position={index + 1}
+                  aria-label={`Playback position ${index + 1}: ${generatedLabel}. Drag or press Up and Down arrow keys to reorder.`}
+                  onPointerDown={(event) => handleRowPointerDown(event, clip.id, index)}
+                  onKeyDown={(event) => handleRowKeyDown(event, clip.id, index)}
+                  onDragStart={(event) => event.preventDefault()}
+                  className={[
+                    "flex items-center justify-between gap-2 rounded-[8px] border px-3 py-2 text-[12px] select-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--border-focus)]",
+                    canReorder
+                      ? isDragging
+                        ? "cursor-grabbing border-[var(--accent-primary-bright)] bg-[var(--bg-elevated)] opacity-80 shadow-md"
+                        : isDropTarget
+                          ? "cursor-grab border-[var(--accent-primary-bright)] bg-[var(--accent-primary-subtle)]"
+                          : "cursor-grab border-[var(--border-subtle)] bg-[var(--bg-input)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]/45"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-input)]",
+                  ].join(" ")}
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
                     <GripVertical
@@ -174,42 +384,57 @@ export function PlaybackOrderSection({
                       strokeWidth={1.6}
                       aria-hidden="true"
                     />
-                    <span className="font-mono-code inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[10px] font-semibold text-[var(--text-secondary)]">
+                    <span
+                      data-testid={`playback-position-badge-${clip.id}`}
+                      className="font-mono-code inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[10px] font-semibold text-[var(--text-secondary)]"
+                    >
                       {index + 1}
                     </span>
-                    <span className="truncate text-[var(--text-primary)]">
-                      #{clip.rank_number} — {descriptor}
+                    <span
+                      data-testid={`playback-order-label-${clip.id}`}
+                      className="truncate whitespace-nowrap text-[var(--text-primary)]"
+                    >
+                      {generatedLabel}
                     </span>
                   </div>
 
-                  {onReorderPlaybackOrder ? (
-                    <div className="flex shrink-0 items-center gap-0.5 text-[var(--text-muted)]">
-                      <button
-                        type="button"
-                        disabled={disabled || index === 0}
-                        onClick={() => handleMoveRow(index, -1)}
-                        aria-label={`Move playback item #${clip.rank_number} earlier`}
-                        className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        <ArrowUp className="h-3 w-3" strokeWidth={1.7} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={disabled || index === clipsByPlaybackOrder.length - 1}
-                        onClick={() => handleMoveRow(index, 1)}
-                        aria-label={`Move playback item #${clip.rank_number} later`}
-                        className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        <ArrowDown className="h-3 w-3" strokeWidth={1.7} aria-hidden="true" />
-                      </button>
-                    </div>
+                  {assetsById ? (
+                    <span
+                      className={[
+                        "max-w-[160px] shrink-0 truncate rounded-full border px-2 py-0.5 text-[10px]",
+                        assignedAsset
+                          ? assignedAsset.is_missing
+                            ? "border-[var(--track-ranking-border)] bg-[var(--track-ranking-subtle)] text-[var(--track-ranking)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)]",
+                      ].join(" ")}
+                    >
+                      {assignedAsset
+                        ? assignedAsset.is_missing
+                          ? "Missing file"
+                          : assignedAsset.display_name
+                        : "Empty slot"}
+                    </span>
                   ) : null}
                 </div>
               );
             })}
           </div>
         </div>
-      ) : null}
+      ) : (
+        <div
+          data-testid="playback-order-default-notice"
+          className="mt-3 flex items-center justify-between gap-2 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-[11px] text-[var(--text-secondary)]"
+        >
+          <span>
+            Playing in default rank order (1 → {Math.max(1, rankingClips.length)}). Saved custom
+            order is preserved.
+          </span>
+          <span className="font-mono-code shrink-0 text-[10px] text-[var(--text-muted)]">
+            Rank 1..{Math.max(1, rankingClips.length)}
+          </span>
+        </div>
+      )}
     </section>
   );
-}
+});

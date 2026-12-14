@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { MediaAssetSchema } from "./media";
 import {
+  ProjectSettingsSchema,
   RankingClipPropertiesSchema,
   RankingClipSchema,
   RankingHeaderStyleSchema,
@@ -108,6 +109,7 @@ export const SaveProjectDraftInputSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   ranking_title: z.string().max(200).optional(),
   title_style: RankingHeaderStyleSchema.optional(),
+  project_settings: ProjectSettingsSchema.optional(),
   video_height_percent: z.number().int().min(10).max(100).optional(),
   background_color: z
     .string()

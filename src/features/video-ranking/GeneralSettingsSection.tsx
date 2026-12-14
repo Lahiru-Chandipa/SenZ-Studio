@@ -1,83 +1,103 @@
-import { useEffect, useRef, useState } from "react";
-import { MoveVertical } from "lucide-react";
-import { ToggleSwitch } from "../../components/ui/ToggleSwitch";
+import { memo, useCallback } from "react";
 import {
-  MAX_VIDEO_HEIGHT_PERCENT,
-  MIN_VIDEO_HEIGHT_PERCENT,
+  DEFAULT_PREVIEW_BACKGROUND_COLOR,
+  normalizeProjectSettings,
+  sanitizePreviewHexColor,
 } from "../../lib/composition/rankingComposition";
+import {
+  DEFAULT_PROJECT_SETTINGS,
+  type BackgroundMode,
+  type ProjectSettings,
+} from "../../lib/schemas/ranking";
+import {
+  CanvasBackgroundSettingsPanel,
+  GlobalBackgroundColorField,
+} from "./main-settings/CanvasBackgroundSettings";
+import { CaptionSettings } from "./main-settings/CaptionSettings";
+import { VideoHeightControl } from "./main-settings/VideoHeightControl";
 
-const HEX_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/;
-const DIGITS_ONLY_PATTERN = /^[0-9]+$/;
-
-interface GeneralSettingsSectionProps {
+export interface GeneralSettingsSectionProps {
   videoHeightPercent: number;
   backgroundColor: string;
   enableCaption: boolean;
+  projectSettings?: ProjectSettings;
   disabled?: boolean;
   onVideoHeightChange: (next: number) => void;
   onBackgroundColorChange: (next: string) => void;
+  onProjectSettingsChange?: (next: ProjectSettings) => void;
   onEnableCaptionChange: (next: boolean) => void;
 }
 
-export function GeneralSettingsSection({
+/**
+ * Global Section 2 — General Setting.
+ * Composes Video Height (`10%–100%`), Global Background Colour, Canvas Background
+ * (`Blurred` / `Solid` / `Original` + blur intensity & reset), and Enable Caption.
+ */
+export const GeneralSettingsSection = memo(function GeneralSettingsSection({
   videoHeightPercent,
   backgroundColor,
   enableCaption,
+  projectSettings = DEFAULT_PROJECT_SETTINGS,
   disabled = false,
   onVideoHeightChange,
   onBackgroundColorChange,
+  onProjectSettingsChange,
   onEnableCaptionChange,
 }: GeneralSettingsSectionProps) {
-  const safeSwatchColor = HEX_COLOR_PATTERN.test(backgroundColor) ? backgroundColor : "#2B2A2A";
+  const normalizedSettings = normalizeProjectSettings(projectSettings);
+  const canvasBg = normalizedSettings.canvas_background;
+  const bgControlsDisabled = disabled || !onProjectSettingsChange;
 
-  const [heightText, setHeightText] = useState<string>(() => String(videoHeightPercent));
-  const isEditingHeightRef = useRef(false);
+  const patchCanvasBackground = useCallback(
+    (patch: Partial<ProjectSettings["canvas_background"]>) => {
+      if (!onProjectSettingsChange) {
+        return;
+      }
+      onProjectSettingsChange(
+        normalizeProjectSettings({
+          ...normalizedSettings,
+          canvas_background: {
+            ...canvasBg,
+            ...patch,
+          },
+        }),
+      );
+    },
+    [canvasBg, normalizedSettings, onProjectSettingsChange],
+  );
 
-  // Sync local input text when external state changes (project switch, reopen, reset)
-  // while never clobbering an active user edit in progress.
-  useEffect(() => {
-    if (!isEditingHeightRef.current) {
-      setHeightText(String(videoHeightPercent));
-    }
-  }, [videoHeightPercent]);
+  const handleModeChange = useCallback(
+    (mode: BackgroundMode) => {
+      patchCanvasBackground({ mode });
+    },
+    [patchCanvasBackground],
+  );
 
-  const handleHeightInputChange = (raw: string) => {
-    setHeightText(raw);
-    const trimmed = raw.trim();
-    if (!DIGITS_ONLY_PATTERN.test(trimmed)) {
-      return;
-    }
-    const parsed = Number.parseInt(trimmed, 10);
-    if (
-      Number.isFinite(parsed) &&
-      parsed >= MIN_VIDEO_HEIGHT_PERCENT &&
-      parsed <= MAX_VIDEO_HEIGHT_PERCENT
-    ) {
-      onVideoHeightChange(parsed);
-    }
-  };
+  const handleBlurIntensityChange = useCallback(
+    (blur_intensity: number) => {
+      patchCanvasBackground({ blur_intensity });
+    },
+    [patchCanvasBackground],
+  );
 
-  const commitHeightInput = () => {
-    isEditingHeightRef.current = false;
-    const trimmed = heightText.trim();
-    if (trimmed.length === 0) {
-      setHeightText(String(videoHeightPercent));
-      return;
+  const handleSelectColorSwatch = useCallback(
+    (hex: string) => {
+      onBackgroundColorChange(sanitizePreviewHexColor(hex, DEFAULT_PREVIEW_BACKGROUND_COLOR));
+    },
+    [onBackgroundColorChange],
+  );
+
+  const handleResetCanvasBackground = useCallback(() => {
+    onBackgroundColorChange(DEFAULT_PREVIEW_BACKGROUND_COLOR);
+    if (onProjectSettingsChange) {
+      onProjectSettingsChange(
+        normalizeProjectSettings({
+          ...normalizedSettings,
+          canvas_background: { ...DEFAULT_PROJECT_SETTINGS.canvas_background },
+        }),
+      );
     }
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) {
-      setHeightText(String(videoHeightPercent));
-      return;
-    }
-    const clamped = Math.max(
-      MIN_VIDEO_HEIGHT_PERCENT,
-      Math.min(MAX_VIDEO_HEIGHT_PERCENT, Math.round(parsed)),
-    );
-    setHeightText(String(clamped));
-    if (clamped !== videoHeightPercent) {
-      onVideoHeightChange(clamped);
-    }
-  };
+  }, [normalizedSettings, onBackgroundColorChange, onProjectSettingsChange]);
 
   return (
     <section
@@ -89,90 +109,34 @@ export function GeneralSettingsSection({
       </h2>
 
       <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-        {/* Video height */}
-        <div>
-          <label
-            htmlFor="general-video-height"
-            className="block text-[11px] font-medium text-[var(--text-secondary)]"
-          >
-            Video height
-          </label>
-          <div className="mt-1.5 flex h-9 items-center justify-between rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 focus-within:border-[var(--border-focus)]">
-            <div className="flex flex-1 items-center gap-2">
-              <MoveVertical
-                className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
-                strokeWidth={1.65}
-                aria-hidden="true"
-              />
-              <input
-                id="general-video-height"
-                type="number"
-                inputMode="numeric"
-                min={MIN_VIDEO_HEIGHT_PERCENT}
-                max={MAX_VIDEO_HEIGHT_PERCENT}
-                step={1}
-                disabled={disabled}
-                value={heightText}
-                onFocus={() => {
-                  isEditingHeightRef.current = true;
-                }}
-                onChange={(event) => handleHeightInputChange(event.target.value)}
-                onBlur={commitHeightInput}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    commitHeightInput();
-                  } else if (event.key === "Escape") {
-                    isEditingHeightRef.current = false;
-                    setHeightText(String(videoHeightPercent));
-                  }
-                }}
-                className="font-mono-code w-full bg-transparent text-[12px] text-[var(--text-primary)] focus:outline-none disabled:opacity-60"
-              />
-            </div>
-            <span className="font-mono-code text-[11px] text-[var(--text-muted)]">%</span>
-          </div>
-        </div>
-
-        {/* Background */}
-        <div>
-          <label
-            htmlFor="general-background-color"
-            className="block text-[11px] font-medium text-[var(--text-secondary)]"
-          >
-            Background
-          </label>
-          <div className="mt-1.5 flex h-9 items-center gap-2.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 focus-within:border-[var(--border-focus)]">
-            <span
-              aria-hidden="true"
-              className="h-4 w-4 shrink-0 rounded-full border border-white/35"
-              style={{ backgroundColor: safeSwatchColor }}
-            />
-            <input
-              id="general-background-color"
-              type="text"
-              disabled={disabled}
-              value={backgroundColor}
-              onChange={(event) => onBackgroundColorChange(event.target.value)}
-              maxLength={7}
-              placeholder="#2B2A2A"
-              className="font-mono-code w-full bg-transparent text-[12px] uppercase text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Enable Caption toggle */}
-      <div className="mt-3.5 flex items-center gap-2.5">
-        <ToggleSwitch
-          checked={enableCaption}
+        <VideoHeightControl
+          value={videoHeightPercent}
           disabled={disabled}
-          onChange={onEnableCaptionChange}
-          ariaLabel="Enable Caption"
+          onChange={onVideoHeightChange}
         />
-        <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-          Enable Caption
-        </span>
+        <GlobalBackgroundColorField
+          backgroundColor={backgroundColor}
+          disabled={disabled}
+          onBackgroundColorChange={onBackgroundColorChange}
+        />
       </div>
+
+      <CanvasBackgroundSettingsPanel
+        canvasBackground={canvasBg}
+        backgroundColor={backgroundColor}
+        disabled={disabled}
+        bgControlsDisabled={bgControlsDisabled}
+        onModeChange={handleModeChange}
+        onBlurIntensityChange={handleBlurIntensityChange}
+        onSelectColorSwatch={handleSelectColorSwatch}
+        onReset={handleResetCanvasBackground}
+      />
+
+      <CaptionSettings
+        enableCaption={enableCaption}
+        disabled={disabled}
+        onChange={onEnableCaptionChange}
+      />
     </section>
   );
-}
+});

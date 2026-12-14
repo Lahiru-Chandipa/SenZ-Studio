@@ -488,10 +488,16 @@ describe("Stage 4B Video Ranking Slot UI & Collapsible Project Media Workflow", 
     const topSlider = within(rank1Card).getByLabelText("Video Rank 1 Top position");
     fireEvent.change(topSlider, { target: { value: "25" } });
 
-    // Edit Video Title tab
+    // Edit Video Title tab (verify editable clip label default and font size stepper flush on Save)
     await user.click(within(rank1Card).getByRole("tab", { name: "Video Title" }));
-    const clipTitleInput = within(rank1Card).getByLabelText("Clip Title Overlay");
-    await user.type(clipTitleInput, "Tornado Direct Hit");
+    expect(within(rank1Card).getByTestId("rank-1-clip-label-editor").textContent).toBe(
+      "Rank clip 01",
+    );
+    const fontSizeInput = within(rank1Card).getByRole("spinbutton", {
+      name: "Video Rank 1 title font size",
+    });
+    await user.clear(fontSizeInput);
+    await user.type(fontSizeInput, "36");
 
     // Click Save as Draft -> flushes pending slot update, then saves project draft
     await user.click(screen.getByRole("button", { name: "Save as Draft" }));
@@ -501,9 +507,9 @@ describe("Stage 4B Video Ranking Slot UI & Collapsible Project Media Workflow", 
         expect.objectContaining({
           input: expect.objectContaining({
             clip_id: "clip-1",
-            title_text: "Tornado Direct Hit",
             properties: expect.objectContaining({
               position: expect.objectContaining({ top: 25 }),
+              title_style: expect.objectContaining({ font_size: 36 }),
             }),
           }),
         }),
@@ -532,11 +538,12 @@ describe("Stage 4B Video Ranking Slot UI & Collapsible Project Media Workflow", 
     // Verify restored Video Title & Number Appearance tabs
     const restoredRank1 = screen.getByRole("article", { name: "Video Rank 1" });
     await user.click(within(restoredRank1).getByRole("tab", { name: "Video Title" }));
-    expect(within(restoredRank1).getByLabelText("Clip Title Overlay")).toHaveValue(
+    expect(within(restoredRank1).getByTestId("rank-1-clip-label-editor").textContent).toBe(
       "Tornado Direct Hit",
     );
     await user.click(within(restoredRank1).getByRole("tab", { name: "Number Appearance" }));
-    expect(within(restoredRank1).getByLabelText("Rank Label")).toHaveValue("TOP 1");
+    expect(within(restoredRank1).getByTestId("rank-1-immutable-identity").textContent).toBe("1.");
+    expect(within(restoredRank1).queryByLabelText("Rank Label")).not.toBeInTheDocument();
     expect(within(restoredRank1).getByLabelText("Video Rank 1 badge size")).toHaveValue("140");
   });
 

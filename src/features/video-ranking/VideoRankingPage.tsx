@@ -7,20 +7,21 @@ import { isTauriRuntime } from "../../lib/ipc/client";
 import type { MediaAsset } from "../../lib/schemas/media";
 import { formatFpsLabel, type CreateProjectInput } from "../../lib/schemas/project";
 import {
+  DEFAULT_PROJECT_SETTINGS,
   DEFAULT_RANKING_HEADER_STYLE,
+  parseProjectSettings,
   parseRankingHeaderStyle,
+  type ProjectSettings,
   type RankingHeaderStyle,
 } from "../../lib/schemas/ranking";
 import { useDraftRankingStore } from "../../stores/draftRankingStore";
 import { usePlaybackStore } from "../../stores/playbackStore";
 import { useProjectStore } from "../../stores/projectStore";
 import { CreateProjectForm } from "../projects/CreateProjectForm";
-import { GeneralSettingsSection } from "./GeneralSettingsSection";
-import { PlaybackOrderSection } from "./PlaybackOrderSection";
+import { MainVideoSettings } from "./main-settings/MainVideoSettings";
 import { ProjectMediaStrip } from "./ProjectMediaStrip";
 import { RankingClipCard } from "./RankingClipCard";
 import { RankingPreviewPanel } from "./RankingPreviewPanel";
-import { RankingTitleSection } from "./RankingTitleSection";
 import { RecentlyCreatedDrawer } from "./RecentlyCreatedDrawer";
 
 interface VideoRankingPageProps {
@@ -48,6 +49,7 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
   // Explicit temporary draft session state (strictly separate from persisted activeProject)
   const draftTitle = useDraftRankingStore((s) => s.title);
   const draftTitleStyle = useDraftRankingStore((s) => s.titleStyle);
+  const draftProjectSettings = useDraftRankingStore((s) => s.projectSettings);
   const draftVideoHeight = useDraftRankingStore((s) => s.videoHeightPercent);
   const draftBackgroundColor = useDraftRankingStore((s) => s.backgroundColor);
   const draftEnableCaption = useDraftRankingStore((s) => s.enableCaption);
@@ -56,6 +58,8 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
   const draftMediaAssets = useDraftRankingStore((s) => s.mediaAssets);
   const draftClips = useDraftRankingStore((s) => s.clips);
   const setDraftTitle = useDraftRankingStore((s) => s.setTitle);
+  const setDraftTitleStyle = useDraftRankingStore((s) => s.setTitleStyle);
+  const setDraftProjectSettings = useDraftRankingStore((s) => s.setProjectSettings);
   const setDraftVideoHeight = useDraftRankingStore((s) => s.setVideoHeightPercent);
   const setDraftBackgroundColor = useDraftRankingStore((s) => s.setBackgroundColor);
   const setDraftEnableCaption = useDraftRankingStore((s) => s.setEnableCaption);
@@ -76,7 +80,6 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerShowCreate, setDrawerShowCreate] = useState(false);
   const [showSaveDraftModal, setShowSaveDraftModal] = useState(false);
-  const [shuffleNonce, setShuffleNonce] = useState(0);
 
   // Active-project controlled form state (only used when activeProject !== null)
   const [projectRankingTitle, setProjectRankingTitle] = useState(
@@ -86,6 +89,11 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
     activeProject
       ? parseRankingHeaderStyle(activeProject.ranking_config.title_style_json)
       : DEFAULT_RANKING_HEADER_STYLE,
+  );
+  const [projectSettings, setProjectSettings] = useState<ProjectSettings>(() =>
+    activeProject
+      ? parseProjectSettings(activeProject.config.settings_json)
+      : DEFAULT_PROJECT_SETTINGS,
   );
   const [projectVideoHeight, setProjectVideoHeight] = useState(
     () => activeProject?.ranking_config.video_height_percent ?? DEFAULT_VIDEO_HEIGHT,
@@ -126,11 +134,13 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
   // so importing media or editing ranking slots never overwrites unsaved title/settings edits.
   const activeProjectId = activeProject?.config.id ?? null;
   const activeRankingUpdatedAt = activeProject?.ranking_config.updated_at ?? null;
+  const activeConfigUpdatedAt = activeProject?.config.updated_at ?? null;
   useEffect(() => {
     const current = useProjectStore.getState().activeProject;
     if (!current) {
       setProjectRankingTitle("");
       setProjectTitleStyle(DEFAULT_RANKING_HEADER_STYLE);
+      setProjectSettings(DEFAULT_PROJECT_SETTINGS);
       setProjectVideoHeight(DEFAULT_VIDEO_HEIGHT);
       setProjectBackgroundColor(DEFAULT_BACKGROUND_COLOR);
       setProjectEnableCaption(false);
@@ -142,12 +152,13 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
     setShowSaveDraftModal(false);
     setProjectRankingTitle(current.ranking_config.title_text);
     setProjectTitleStyle(parseRankingHeaderStyle(current.ranking_config.title_style_json));
+    setProjectSettings(parseProjectSettings(current.config.settings_json));
     setProjectVideoHeight(current.ranking_config.video_height_percent);
     setProjectBackgroundColor(current.config.background_color);
     setProjectEnableCaption(current.ranking_config.enable_caption);
     setProjectCustomPlaybackOrder(current.ranking_config.custom_playback_order);
     setProjectPlaybackMode(current.ranking_config.playback_mode);
-  }, [activeProjectId, activeRankingUpdatedAt]);
+  }, [activeConfigUpdatedAt, activeProjectId, activeRankingUpdatedAt]);
 
   const currentAssets = isTemporarySession ? draftMediaAssets : activeProject.media_assets;
 
@@ -183,50 +194,59 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
     }
   };
 
-  const handlePlaybackModeChange = (nextMode: "manual" | "shuffle") => {
-    if (nextMode === "shuffle") {
-      setShuffleNonce((n) => n + 1);
-    }
-    if (isTemporarySession) {
-      setDraftPlaybackMode(nextMode);
-    } else {
-      setProjectPlaybackMode(nextMode);
-    }
-  };
+  const handlePlaybackModeChange = useCallback(
+    (nextMode: "manual" | "shuffle") => {
+      if (isTemporarySession) {
+        setDraftPlaybackMode(nextMode);
+      } else {
+        setProjectPlaybackMode(nextMode);
+      }
+    },
+    [isTemporarySession, setDraftPlaybackMode],
+  );
 
-  const handleMoveSlotRank = async (index: number, delta: -1 | 1) => {
-    const target = index + delta;
-    if (target < 0 || target >= currentClips.length) {
-      return;
-    }
-    const ids = currentClips.map((clip) => clip.id);
-    const currentId = ids[index]!;
-    ids[index] = ids[target]!;
-    ids[target] = currentId;
+  const handleReorderPlaybackOrder = useCallback(
+    (orderedIds: readonly string[]) => {
+      if (isTemporarySession) {
+        reorderDraftSlots(orderedIds, false);
+        return;
+      }
+      void reorderRankingSlots(orderedIds, false);
+    },
+    [isTemporarySession, reorderDraftSlots, reorderRankingSlots],
+  );
 
-    if (isTemporarySession) {
-      reorderDraftSlots(ids, true);
-      return;
-    }
-    await reorderRankingSlots(ids, true);
-  };
+  const handleMoveSlotRank = useCallback(
+    async (index: number, delta: -1 | 1) => {
+      const target = index + delta;
+      if (target < 0 || target >= currentClips.length) {
+        return;
+      }
+      const ids = currentClips.map((clip) => clip.id);
+      const currentId = ids[index]!;
+      ids[index] = ids[target]!;
+      ids[target] = currentId;
 
-  const handleReorderPlaybackOrder = (orderedIds: readonly string[]) => {
-    if (isTemporarySession) {
-      reorderDraftSlots(orderedIds, false);
-      return;
-    }
-    void reorderRankingSlots(orderedIds, false);
-  };
+      if (isTemporarySession) {
+        reorderDraftSlots(ids, true);
+        return;
+      }
+      await reorderRankingSlots(ids, true);
+    },
+    [currentClips, isTemporarySession, reorderDraftSlots, reorderRankingSlots],
+  );
 
-  const handleDeleteSlot = (clipId: string) => {
-    clearPlaybackForClip(clipId);
-    if (isTemporarySession) {
-      deleteDraftSlot(clipId);
-      return;
-    }
-    void deleteRankingSlot(clipId);
-  };
+  const handleDeleteSlot = useCallback(
+    (clipId: string) => {
+      clearPlaybackForClip(clipId);
+      if (isTemporarySession) {
+        deleteDraftSlot(clipId);
+        return;
+      }
+      void deleteRankingSlot(clipId);
+    },
+    [clearPlaybackForClip, deleteDraftSlot, deleteRankingSlot, isTemporarySession],
+  );
 
   const handleAddSlot = () => {
     if (isTemporarySession) {
@@ -255,6 +275,7 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
     await saveDraft({
       ranking_title: projectRankingTitle,
       title_style: projectTitleStyle,
+      project_settings: projectSettings,
       video_height_percent: projectVideoHeight,
       background_color: normalizedColor,
       enable_caption: projectEnableCaption,
@@ -277,6 +298,7 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
 
   const rankingTitle = isTemporarySession ? draftTitle : projectRankingTitle;
   const rankingHeaderStyle = isTemporarySession ? draftTitleStyle : projectTitleStyle;
+  const activeProjectSettings = isTemporarySession ? draftProjectSettings : projectSettings;
   const videoHeightPercent = isTemporarySession ? draftVideoHeight : projectVideoHeight;
   const backgroundColor = isTemporarySession ? draftBackgroundColor : projectBackgroundColor;
   const enableCaption = isTemporarySession ? draftEnableCaption : projectEnableCaption;
@@ -368,19 +390,24 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
               rankingClips={currentClips}
             />
 
-            {/* 1. Video Ranking Title & Formatting Toolbar */}
-            <RankingTitleSection
-              title={rankingTitle}
-              disabled={isMutating}
-              onTitleChange={isTemporarySession ? setDraftTitle : setProjectRankingTitle}
-            />
-
-            {/* 2. General Setting */}
-            <GeneralSettingsSection
+            {/* Global Main Video Settings (1. Video Ranking Title, 2. General Setting, 3. Playback Order) */}
+            <MainVideoSettings
+              rankingTitle={rankingTitle}
+              headerStyle={rankingHeaderStyle}
+              projectSettings={activeProjectSettings}
               videoHeightPercent={videoHeightPercent}
               backgroundColor={backgroundColor}
               enableCaption={enableCaption}
+              customPlaybackOrder={customPlaybackOrder}
+              playbackMode={playbackMode}
+              rankingClips={currentClips}
+              assetsById={assetsById}
               disabled={isMutating}
+              onRankingTitleChange={isTemporarySession ? setDraftTitle : setProjectRankingTitle}
+              onHeaderStyleChange={isTemporarySession ? setDraftTitleStyle : setProjectTitleStyle}
+              onProjectSettingsChange={
+                isTemporarySession ? setDraftProjectSettings : setProjectSettings
+              }
               onVideoHeightChange={isTemporarySession ? setDraftVideoHeight : setProjectVideoHeight}
               onBackgroundColorChange={
                 isTemporarySession ? setDraftBackgroundColor : setProjectBackgroundColor
@@ -388,15 +415,6 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
               onEnableCaptionChange={
                 isTemporarySession ? setDraftEnableCaption : setProjectEnableCaption
               }
-            />
-
-            {/* 3. Playback Order */}
-            <PlaybackOrderSection
-              customPlaybackOrder={customPlaybackOrder}
-              playbackMode={playbackMode}
-              disabled={isMutating}
-              rankingClips={currentClips}
-              assetsById={assetsById}
               onCustomPlaybackOrderChange={
                 isTemporarySession ? setDraftCustomPlaybackOrder : setProjectCustomPlaybackOrder
               }
@@ -410,6 +428,7 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
                 <RankingClipCard
                   key={clip.id}
                   rankNumber={clip.rank_number}
+                  totalSlots={currentClips.length}
                   defaultExpanded={index === 0}
                   isSelected={clip.id === effectiveSelectedClipId}
                   projectId={activeProjectId}
@@ -419,6 +438,8 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
                     clip.media_asset_id ? (assetsById.get(clip.media_asset_id) ?? null) : null
                   }
                   projectAssets={currentAssets}
+                  globalBackground={activeProjectSettings.canvas_background}
+                  globalBackgroundColor={backgroundColor}
                   canMoveUp={index > 0}
                   canMoveDown={index < currentClips.length - 1}
                   canDelete={currentClips.length > 1}
@@ -498,9 +519,9 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
         videoHeightPercent={videoHeightPercent}
         rankingTitle={rankingTitle}
         headerStyle={rankingHeaderStyle}
+        projectSettings={activeProjectSettings}
         customPlaybackOrder={customPlaybackOrder}
         playbackMode={playbackMode}
-        shuffleNonce={shuffleNonce}
         clips={currentClips}
         assetsById={assetsById}
         projectId={activeProjectId}

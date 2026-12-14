@@ -250,9 +250,9 @@ impl RankingService {
                     "Clip title must be {MAX_CLIP_TITLE_LEN} characters or fewer."
                 )));
             }
-            if title.chars().any(char::is_control) {
+            if title.chars().any(|c| c.is_control() && c != '\n') {
                 return Err(AppError::Validation(
-                    "Clip title cannot contain control characters.".to_string(),
+                    "Clip title cannot contain unsupported control characters.".to_string(),
                 ));
             }
         }

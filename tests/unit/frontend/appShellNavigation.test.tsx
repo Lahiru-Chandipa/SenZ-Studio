@@ -42,7 +42,7 @@ describe("SenZ Studio application shell and navigation", () => {
 
     // Switch clip configuration tab from Size & Position to Video Title
     await user.click(screen.getByRole("tab", { name: "Video Title" }));
-    expect(screen.getByText("Clip Title Overlay")).toBeInTheDocument();
+    expect(screen.getByText("Clip Label")).toBeInTheDocument();
 
     // URL input shows honest unsupported message for restricted platforms without pretending to download
     const urlInput = screen.getByLabelText("Video Link (Import from URL)");

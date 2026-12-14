@@ -204,8 +204,10 @@ describe("Milestone 4 Stage 3 Phase 2C — Integrated VideoRankingPage Main Rank
     );
 
     // Typing a global ranking title in temporary draft reflects live in the preview stage
-    fireEvent.change(screen.getByRole("textbox", { name: "Video Ranking Title" }), {
-      target: { value: "Top 3 Draft Clips" },
+    const titleEditor = screen.getByRole("textbox", { name: "Video Ranking Title" });
+    titleEditor.focus();
+    fireEvent.paste(titleEditor, {
+      clipboardData: { getData: () => "Top 3 Draft Clips" },
     });
     expect(within(previewAside).getByTestId("preview-ranking-title").textContent).toBe(
       "Top 3 Draft Clips",

@@ -10,8 +10,8 @@ use crate::domain::project::{
     MediaAsset, ProjectConfig, ProjectRegistryEntry, RankingClip, RankingConfig,
 };
 use crate::domain::ranking::{
-    RankingClipProperties, RankingHeaderStyle, default_ranking_header_style_json,
-    validate_clip_volume,
+    ProjectSettings, RankingClipProperties, RankingHeaderStyle, default_project_settings_json,
+    default_ranking_header_style_json, validate_clip_volume,
 };
 use crate::domain::time::{Microseconds, RationalFps, validate_non_negative_us};
 use crate::error::{AppError, AppResult};
@@ -50,6 +50,8 @@ pub struct SaveProjectDraftInput {
     pub name: Option<String>,
     pub ranking_title: Option<String>,
     pub title_style: Option<RankingHeaderStyle>,
+    #[serde(default)]
+    pub project_settings: Option<ProjectSettings>,
     pub video_height_percent: Option<i64>,
     pub background_color: Option<String>,
     pub enable_caption: Option<bool>,
@@ -181,7 +183,7 @@ impl ProjectService {
             height,
             fps,
             background_color,
-            settings_json: r#"{"schemaVersion":1}"#.to_string(),
+            settings_json: default_project_settings_json(),
             created_at: now.clone(),
             updated_at: now,
         };
@@ -227,6 +229,10 @@ impl ProjectService {
         let title_style_json = match input.ranking.title_style {
             Some(ref style) => style.to_validated_json()?,
             None => default_ranking_header_style_json(),
+        };
+        let project_settings_json = match input.ranking.project_settings {
+            Some(ref settings) => settings.to_validated_json()?,
+            None => default_project_settings_json(),
         };
         let video_height_percent = input.ranking.video_height_percent.unwrap_or(80);
         if !(10..=100).contains(&video_height_percent) {
@@ -287,10 +293,10 @@ impl ProjectService {
             }
             validate_clip_volume("volume", clip.volume)?;
             if clip.title_text.chars().count() > 200
-                || clip.title_text.chars().any(char::is_control)
+                || clip.title_text.chars().any(|c| c.is_control() && c != '\n')
             {
                 return Err(AppError::Validation(format!(
-                    "Slot {} title must be 200 characters or fewer without control characters.",
+                    "Slot {} title must be 200 characters or fewer without unsupported control characters.",
                     clip.rank_number
                 )));
             }
@@ -334,7 +340,7 @@ impl ProjectService {
             height,
             fps,
             background_color: background_color.clone(),
-            settings_json: r#"{"schemaVersion":1}"#.to_string(),
+            settings_json: project_settings_json,
             created_at: now.clone(),
             updated_at: now.clone(),
         };
@@ -553,6 +559,10 @@ impl ProjectService {
         }
         if let Some(ref style) = input.title_style {
             ranking.title_style_json = style.to_validated_json()?;
+        }
+        if let Some(ref settings) = input.project_settings {
+            config.settings_json = settings.to_validated_json()?;
+            config.updated_at = now.clone();
         }
         if let Some(height_pct) = input.video_height_percent {
             if !(10..=100).contains(&height_pct) {

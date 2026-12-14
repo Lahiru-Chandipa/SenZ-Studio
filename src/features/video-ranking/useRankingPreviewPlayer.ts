@@ -9,10 +9,8 @@ import {
 } from "react";
 import {
   buildRankingPreviewSequence,
-  createShuffledClipOrder,
   localSourceToGlobalUs,
   locateSequencePositionUs,
-  reconcileShuffledClipOrder,
   type RankingPreviewSegment,
   type RankingPreviewSequence,
 } from "../../lib/composition/rankingPreviewSequence";
@@ -41,8 +39,6 @@ export interface UseRankingPreviewPlayerOptions {
   assetsById: ReadonlyMap<string, MediaAsset>;
   customPlaybackOrder: boolean;
   playbackMode: "manual" | "shuffle";
-  /** Optional monotonic counter incremented whenever the user explicitly clicks Shuffle. */
-  shuffleNonce?: number;
   projectId: string | null;
   isTemporarySession: boolean;
 }
@@ -72,6 +68,7 @@ export interface UseRankingPreviewPlayerResult {
   sequence: RankingPreviewSequence;
   activeSegment: RankingPreviewSegment | null;
   activeSegmentIndex: number;
+  segmentTransitionNonce: number;
   globalTimeUs: number;
   totalDurationUs: number;
   isPlaying: boolean;
@@ -98,7 +95,6 @@ export interface UseRankingPreviewPlayerResult {
   toggleMasterMute: () => void;
   toggleFullscreen: () => void;
   retryCurrentSegment: () => void;
-  reshuffle: () => void;
   mediaHandlers: RankingPreviewMediaHandlers;
 }
 
@@ -109,6 +105,8 @@ interface ActiveResolutionState {
   errorCode: string | null;
   errorMessage: string | null;
 }
+
+const BUFFERING_OVERLAY_DELAY_MS = 300;
 
 const IDLE_RESOLUTION: ActiveResolutionState = {
   assetKey: null,
@@ -150,7 +148,6 @@ export function useRankingPreviewPlayer({
   assetsById,
   customPlaybackOrder,
   playbackMode,
-  shuffleNonce = 0,
   projectId,
   isTemporarySession,
 }: UseRankingPreviewPlayerOptions): UseRankingPreviewPlayerResult {
@@ -167,8 +164,13 @@ export function useRankingPreviewPlayer({
   const resolveSeqRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
   const lastImageFrameTimeRef = useRef<number | null>(null);
+  const bufferingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const descriptorCacheRef = useRef<Map<string, MediaPlaybackSource>>(new Map());
   const inFlightPreResolvesRef = useRef<Set<string>>(new Set());
+  // Tracks the last mounted HTMLMediaElements so unmount cleanup still detaches real DOM nodes
+  // even after React 19 nulls `videoRef.current` / `audioRef.current` prior to passive cleanup.
+  const mountedVideoElRef = useRef<HTMLVideoElement | null>(null);
+  const mountedAudioElRef = useRef<HTMLAudioElement | null>(null);
 
   // Target local source time in integer microseconds to apply once media is ready
   const pendingSeekLocalUsRef = useRef<number | null>(null);
@@ -178,49 +180,8 @@ export function useRankingPreviewPlayer({
   const imageLocalTimeUsRef = useRef(0);
   const globalTimeUsRef = useRef(0);
 
-  // Deterministic, render-stable shuffle state
-  const shuffleSeedRef = useRef(1);
-  const prevPlaybackModeRef = useRef(playbackMode);
-  const prevShuffleNonceRef = useRef(shuffleNonce);
-  const clipIds = useMemo(() => clips.map((clip) => clip.id), [clips]);
-  const clipIdsKey = clipIds.join("|");
-
-  const [shuffledClipOrder, setShuffledClipOrder] = useState<string[]>(() =>
-    createShuffledClipOrder(clipIds, shuffleSeedRef.current),
-  );
-
-  // Reconcile shuffle order when clip membership changes (without re-shuffling on edits)
-  useEffect(() => {
-    setShuffledClipOrder((prev) =>
-      reconcileShuffledClipOrder(prev, clipIds, shuffleSeedRef.current),
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clipIdsKey]);
-
-  // Generate a fresh permutation when explicitly switching to Shuffle or clicking Shuffle again
-  useEffect(() => {
-    const prevMode = prevPlaybackModeRef.current;
-    const prevNonce = prevShuffleNonceRef.current;
-    prevPlaybackModeRef.current = playbackMode;
-    prevShuffleNonceRef.current = shuffleNonce;
-    const switchedToShuffle = prevMode !== "shuffle" && playbackMode === "shuffle";
-    const clickedShuffleAgain = playbackMode === "shuffle" && prevNonce !== shuffleNonce;
-    if (switchedToShuffle || clickedShuffleAgain) {
-      shuffleSeedRef.current += 1;
-      setShuffledClipOrder((prev) =>
-        createShuffledClipOrder(clipIds, shuffleSeedRef.current, prev),
-      );
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playbackMode, shuffleNonce]);
-
-  const reshuffle = useCallback(() => {
-    shuffleSeedRef.current += 1;
-    setShuffledClipOrder((prev) =>
-      createShuffledClipOrder(clipIds, shuffleSeedRef.current, prev),
-    );
-  }, [clipIds]);
-
+  // Authoritative playback sequence shared directly with PlaybackOrderSection
+  // (when customPlaybackOrder is true, both Manual and Shuffle read persisted `clip.playback_order ASC`).
   const sequence = useMemo(
     () =>
       buildRankingPreviewSequence({
@@ -228,9 +189,8 @@ export function useRankingPreviewPlayer({
         assetsById,
         customPlaybackOrder,
         playbackMode,
-        shuffledClipOrder,
       }),
-    [assetsById, clips, customPlaybackOrder, playbackMode, shuffledClipOrder],
+    [assetsById, clips, customPlaybackOrder, playbackMode],
   );
 
   const [activeSegmentIndex, setActiveSegmentIndex] = useState(0);
@@ -241,8 +201,10 @@ export function useRankingPreviewPlayer({
   const [isMasterMuted, setIsMasterMuted] = useState(false);
   const [resolution, setResolution] = useState<ActiveResolutionState>(IDLE_RESOLUTION);
   const [retryNonce, setRetryNonce] = useState(0);
-  const [isPlayableMediaReady, setIsPlayableMediaReady] = useState(false);
-  const [imageLoaded, setImageLoaded] = useState(false);
+  // Scoped to the exact `sourceUrl` that reported playable data / image load, so switching `sourceUrl`
+  // synchronously from cache NEVER sees stale readiness from the previous clip on the same render!
+  const [readyMediaUrl, setReadyMediaUrl] = useState<string | null>(null);
+  const [loadedImageUrl, setLoadedImageUrl] = useState<string | null>(null);
   const [runtimeError, setRuntimeError] = useState<MediaRuntimeError | null>(null);
   const [runtimeSkippedMap, setRuntimeSkippedMap] = useState<
     Record<string, RuntimeSkippedSegmentInfo>
@@ -257,17 +219,32 @@ export function useRankingPreviewPlayer({
   const activeAssetKey = activeSegment
     ? makeAssetCacheKey(projectId, isTemporarySession, activeSegment.asset)
     : null;
+  const activeAssetMissing = activeSegment?.asset.is_missing ?? false;
   const resolutionMatchesActive = activeAssetKey !== null && resolution.assetKey === activeAssetKey;
+  // Read pre-resolved descriptor cache synchronously during render so cached clip-to-clip cuts
+  // NEVER flash a transient `"loading"` / `sourceUrl = null` frame or unmount the `<video>` element.
+  const cachedActiveSource =
+    activeAssetKey && !activeAssetMissing
+      ? (descriptorCacheRef.current.get(activeAssetKey) ?? null)
+      : null;
   const effectiveResolutionStatus: ResolvedPlaybackStateKind = !activeAssetKey
     ? "idle"
     : resolutionMatchesActive
       ? resolution.status
-      : "loading";
-  const effectiveResolutionSource = resolutionMatchesActive ? resolution.source : null;
+      : cachedActiveSource && cachedActiveSource.status === "ready"
+        ? "ready"
+        : "loading";
+  const effectiveResolutionSource = resolutionMatchesActive
+    ? resolution.source
+    : cachedActiveSource && cachedActiveSource.status === "ready"
+      ? cachedActiveSource
+      : null;
   const effectiveResolutionErrorMessage = resolutionMatchesActive ? resolution.errorMessage : null;
   const sourceUrl =
     effectiveResolutionStatus === "ready" ? (effectiveResolutionSource?.url ?? null) : null;
   const mediaKind = activeSegment?.asset.kind ?? null;
+  const isPlayableMediaReady = sourceUrl !== null && readyMediaUrl === sourceUrl;
+  const imageLoaded = sourceUrl !== null && loadedImageUrl === sourceUrl;
 
   const prevMediaIdentityRef = useRef<{ url: string | null; kind: MediaAsset["kind"] | null }>({
     url: null,
@@ -327,6 +304,26 @@ export function useRankingPreviewPlayer({
     lastImageFrameTimeRef.current = null;
   }, []);
 
+  const clearBufferingOverlay = useCallback(() => {
+    if (bufferingTimerRef.current !== null) {
+      clearTimeout(bufferingTimerRef.current);
+      bufferingTimerRef.current = null;
+    }
+    setIsBuffering(false);
+  }, []);
+
+  const scheduleBufferingOverlay = useCallback(() => {
+    if (bufferingTimerRef.current !== null) {
+      return;
+    }
+    bufferingTimerRef.current = setTimeout(() => {
+      bufferingTimerRef.current = null;
+      if (isMountedRef.current && latestRef.current.isPlaying) {
+        setIsBuffering(true);
+      }
+    }, BUFFERING_OVERLAY_DELAY_MS);
+  }, []);
+
   const updateGlobalTimeUs = useCallback((nextUs: number) => {
     const clamped = Math.max(0, Math.round(nextUs));
     globalTimeUsRef.current = clamped;
@@ -337,6 +334,7 @@ export function useRankingPreviewPlayer({
     (releaseSurface: boolean) => {
       playAttemptSeqRef.current += 1;
       stopRaf();
+      clearBufferingOverlay();
       const el = getActiveMediaElement();
       if (el) {
         try {
@@ -348,12 +346,11 @@ export function useRankingPreviewPlayer({
         }
       }
       setIsPlaying(false);
-      setIsBuffering(false);
       if (releaseSurface) {
         stopMainPreviewPlayback();
       }
     },
-    [getActiveMediaElement, stopMainPreviewPlayback, stopRaf],
+    [clearBufferingOverlay, getActiveMediaElement, stopMainPreviewPlayback, stopRaf],
   );
 
   // Track mount/unmount lifecycle and deterministically release decoders on unmount.
@@ -364,8 +361,14 @@ export function useRankingPreviewPlayer({
       playAttemptSeqRef.current += 1;
       resolveSeqRef.current += 1;
       stopRaf();
-      cleanupHtmlMediaElement(videoRef.current);
-      cleanupHtmlMediaElement(audioRef.current);
+      if (bufferingTimerRef.current !== null) {
+        clearTimeout(bufferingTimerRef.current);
+        bufferingTimerRef.current = null;
+      }
+      cleanupHtmlMediaElement(videoRef.current ?? mountedVideoElRef.current);
+      cleanupHtmlMediaElement(audioRef.current ?? mountedAudioElRef.current);
+      mountedVideoElRef.current = null;
+      mountedAudioElRef.current = null;
       if (usePlaybackStore.getState().activePlaybackSurface === "main-preview") {
         usePlaybackStore.getState().stopMainPreviewPlayback();
       }
@@ -390,8 +393,11 @@ export function useRankingPreviewPlayer({
     playAttemptSeqRef.current += 1;
     resolveSeqRef.current += 1;
     stopRaf();
-    cleanupHtmlMediaElement(videoRef.current);
-    cleanupHtmlMediaElement(audioRef.current);
+    clearBufferingOverlay();
+    cleanupHtmlMediaElement(videoRef.current ?? mountedVideoElRef.current);
+    cleanupHtmlMediaElement(audioRef.current ?? mountedAudioElRef.current);
+    mountedVideoElRef.current = null;
+    mountedAudioElRef.current = null;
     descriptorCacheRef.current.clear();
     inFlightPreResolvesRef.current.clear();
     pendingSeekLocalUsRef.current = null;
@@ -399,17 +405,16 @@ export function useRankingPreviewPlayer({
     prevMediaIdentityRef.current = { url: null, kind: null };
 
     setIsPlaying(false);
-    setIsBuffering(false);
     setActiveSegmentIndex(0);
     updateGlobalTimeUs(0);
     setResolution(IDLE_RESOLUTION);
-    setIsPlayableMediaReady(false);
-    setImageLoaded(false);
+    setReadyMediaUrl(null);
+    setLoadedImageUrl(null);
     setRuntimeError(null);
     setRuntimeSkippedMap({});
     setSkippedNotice(null);
     stopMainPreviewPlayback();
-  }, [scopeKey, stopMainPreviewPlayback, stopRaf, updateGlobalTimeUs]);
+  }, [clearBufferingOverlay, scopeKey, stopMainPreviewPlayback, stopRaf, updateGlobalTimeUs]);
 
   // Structural sequence changes (slot reorder, deletion, asset replacement, missing media):
   // invalidate stale playback safely, prune stale cache entries, and re-clamp playhead.
@@ -444,14 +449,16 @@ export function useRankingPreviewPlayer({
     playbackSeekSettledRef.current = true;
 
     if (sequence.segments.length === 0) {
-      cleanupHtmlMediaElement(videoRef.current);
-      cleanupHtmlMediaElement(audioRef.current);
+      cleanupHtmlMediaElement(videoRef.current ?? mountedVideoElRef.current);
+      cleanupHtmlMediaElement(audioRef.current ?? mountedAudioElRef.current);
+      mountedVideoElRef.current = null;
+      mountedAudioElRef.current = null;
       prevMediaIdentityRef.current = { url: null, kind: null };
       setActiveSegmentIndex(0);
       updateGlobalTimeUs(0);
       setResolution(IDLE_RESOLUTION);
-      setIsPlayableMediaReady(false);
-      setImageLoaded(false);
+      setReadyMediaUrl(null);
+      setLoadedImageUrl(null);
       return;
     }
 
@@ -473,15 +480,23 @@ export function useRankingPreviewPlayer({
   ]);
 
   // Resolve the active segment's opaque `senzmedia://` descriptor via existing Rust IPC.
+  // Strictly keyed on primitive asset/clip identity so editing text, colors, fonts, or strokes
+  // NEVER re-runs media resolution!
+  const activeClipId = activeSegment?.clipId ?? null;
   const activeAssetId = activeSegment?.asset.id ?? null;
   const activeAssetPath = activeSegment?.asset.file_path ?? null;
   const activeAssetName = activeSegment?.asset.display_name ?? null;
-  const activeAssetMissing = activeSegment?.asset.is_missing ?? false;
+  const activeVolumePercent = activeSegment?.volumePercent ?? 100;
+  const activeIsMuted = activeSegment?.isMuted ?? false;
+  const activeTrimStartUs = activeSegment?.trimStartUs ?? 0;
+  const activeTrimEndUs = activeSegment?.trimEndUs ?? 0;
+  const activeTimelineStartUs = activeSegment?.timelineStartUs ?? 0;
+  const activeTimelineEndUs = activeSegment?.timelineEndUs ?? 0;
 
   useEffect(() => {
     const seq = ++resolveSeqRef.current;
 
-    if (!activeSegment || !activeAssetId || !activeAssetPath || !activeAssetKey) {
+    if (!activeClipId || !activeAssetId || !activeAssetPath || !activeAssetKey) {
       setResolution(IDLE_RESOLUTION);
       return;
     }
@@ -586,74 +601,104 @@ export function useRankingPreviewPlayer({
     activeAssetMissing,
     activeAssetName,
     activeAssetPath,
-    activeSegment,
+    activeClipId,
     isTemporarySession,
     projectId,
     retryNonce,
   ]);
 
-  // Metadata-only pre-resolution of the NEXT segment's opaque descriptor while actively playing.
-  // Never mounts a second <video> decoder or buffers video bytes—eliminates only the IPC hop.
+  // Metadata-only pre-resolution of opaque `senzmedia://` descriptors across the remaining sequence
+  // as soon as Main Ranking Preview starts playing (never issuing unnecessary IPC while idle or
+  // when only non-playback overlay styles change).
   useEffect(() => {
-    if (!isPlaying || !isTauriRuntime()) {
-      return;
-    }
-    const nextSeg = sequence.segments[safeSegmentIndex + 1];
-    if (!nextSeg || nextSeg.asset.is_missing) {
-      return;
-    }
-    const cacheKey = makeAssetCacheKey(projectId, isTemporarySession, nextSeg.asset);
-    if (
-      descriptorCacheRef.current.has(cacheKey) ||
-      inFlightPreResolvesRef.current.has(cacheKey)
-    ) {
+    const segments = latestRef.current.sequence.segments;
+    if (!isPlaying || !isTauriRuntime() || segments.length <= 1) {
       return;
     }
 
-    inFlightPreResolvesRef.current.add(cacheKey);
     const capturedScope = scopeKey;
-    const promise = isTemporarySession
-      ? resolveTemporaryDraftPlaybackSource(nextSeg.asset.file_path)
-      : resolveProjectMediaPlaybackSource(nextSeg.asset.id);
+    const seenKeys = new Set<string>();
 
-    void promise
-      .then((resolved) => {
-        if (isMountedRef.current && prevScopeKeyRef.current === capturedScope && resolved.status === "ready") {
-          descriptorCacheRef.current.set(cacheKey, resolved);
-        }
-      })
-      .catch(() => {
-        // Best-effort pre-resolution; active segment resolver handles authoritative errors.
-      })
-      .finally(() => {
-        inFlightPreResolvesRef.current.delete(cacheKey);
-      });
-  }, [isPlaying, isTemporarySession, projectId, safeSegmentIndex, scopeKey, sequence.segments]);
+    for (let i = 0; i < segments.length; i += 1) {
+      if (i === safeSegmentIndex) {
+        continue;
+      }
+      const seg = segments[i]!;
+      if (seg.asset.is_missing) {
+        continue;
+      }
+      const cacheKey = makeAssetCacheKey(projectId, isTemporarySession, seg.asset);
+      if (
+        seenKeys.has(cacheKey) ||
+        descriptorCacheRef.current.has(cacheKey) ||
+        inFlightPreResolvesRef.current.has(cacheKey)
+      ) {
+        continue;
+      }
+      seenKeys.add(cacheKey);
+      inFlightPreResolvesRef.current.add(cacheKey);
 
-  // Clean up old decoder ONLY when underlying `(sourceUrl, mediaKind)` genuinely changes
-  // or when the preview component unmounts. Capturing the DOM node inside the effect ensures
-  // unmount cleanup still detaches the real HTMLMediaElement after React 19 nulls `ref.current`,
-  // while consecutive clips sharing the exact same `(sourceUrl, mediaKind)` keep the decoder warm!
+      const promise = isTemporarySession
+        ? resolveTemporaryDraftPlaybackSource(seg.asset.file_path)
+        : resolveProjectMediaPlaybackSource(seg.asset.id);
+
+      void promise
+        .then((resolved) => {
+          if (
+            isMountedRef.current &&
+            prevScopeKeyRef.current === capturedScope &&
+            resolved.status === "ready"
+          ) {
+            descriptorCacheRef.current.set(cacheKey, resolved);
+          }
+        })
+        .catch(() => {
+          // Best-effort pre-resolution; active segment resolver handles authoritative errors.
+        })
+        .finally(() => {
+          inFlightPreResolvesRef.current.delete(cacheKey);
+        });
+    }
+  }, [
+    isPlaying,
+    isTemporarySession,
+    projectId,
+    safeSegmentIndex,
+    scopeKey,
+    sequenceStructureKey,
+  ]);
+
+  // Keep a single persistent `<video>` / `<audio>` DOM element warm across video-to-video (or
+  // audio-to-audio) cuts by updating `src` in place without unmounting or calling `removeAttribute("src")`.
+  // Release old decoders strictly when leaving a media kind (e.g. video -> image / empty / unmount).
   useEffect(() => {
+    if (videoRef.current) {
+      mountedVideoElRef.current = videoRef.current;
+    }
+    if (audioRef.current) {
+      mountedAudioElRef.current = audioRef.current;
+    }
+
     const prev = prevMediaIdentityRef.current;
     const identityChanged = prev.url !== sourceUrl || prev.kind !== mediaKind;
     prevMediaIdentityRef.current = { url: sourceUrl, kind: mediaKind };
+
+    if (prev.kind === "video" && (mediaKind !== "video" || sourceUrl === null)) {
+      cleanupHtmlMediaElement(mountedVideoElRef.current);
+      mountedVideoElRef.current = null;
+    }
+    if (prev.kind === "audio" && (mediaKind !== "audio" || sourceUrl === null)) {
+      cleanupHtmlMediaElement(mountedAudioElRef.current);
+      mountedAudioElRef.current = null;
+    }
 
     if (identityChanged) {
       playAttemptSeqRef.current += 1;
       stopRaf();
       setRuntimeError(null);
-      setIsPlayableMediaReady(false);
-      setImageLoaded(false);
+      setReadyMediaUrl(null);
+      setLoadedImageUrl(null);
     }
-
-    const capturedVideoEl = videoRef.current;
-    const capturedAudioEl = audioRef.current;
-
-    return () => {
-      cleanupHtmlMediaElement(capturedVideoEl);
-      cleanupHtmlMediaElement(capturedAudioEl);
-    };
   }, [mediaKind, sourceUrl, stopRaf]);
 
   // Detect synchronously ready media elements when reusing or mounting a fast source.
@@ -663,21 +708,24 @@ export function useRankingPreviewPlayer({
     }
     const el = getActiveMediaElement();
     if (hasFutureMediaData(el)) {
-      setIsPlayableMediaReady(true);
+      setReadyMediaUrl(sourceUrl);
     }
   }, [getActiveMediaElement, mediaKind, segmentTransitionNonce, sourceUrl]);
 
   // Synchronize per-clip volume (0–100%), per-clip mute, and master preview mute instantaneously.
+  // Keyed on primitive audio properties only so typography/overlay edits never touch the media element!
   useEffect(() => {
     const el = getActiveMediaElement();
-    if (!el || !activeSegment) {
+    if (!el || !activeClipId) {
       return;
     }
-    const clampedVol = clampPreviewVolume(activeSegment.volumePercent);
+    const clampedVol = clampPreviewVolume(activeVolumePercent);
     el.volume = clampedVol;
-    el.muted = isMasterMuted || activeSegment.isMuted || clampedVol === 0;
+    el.muted = isMasterMuted || activeIsMuted || clampedVol === 0;
   }, [
-    activeSegment,
+    activeClipId,
+    activeIsMuted,
+    activeVolumePercent,
     getActiveMediaElement,
     isMasterMuted,
     segmentTransitionNonce,
@@ -736,7 +784,12 @@ export function useRankingPreviewPlayer({
         imageLocalTimeUsRef.current = nextSeg.trimStartUs;
         updateGlobalTimeUs(nextSeg.timelineStartUs);
         setRuntimeError(null);
-        setIsBuffering(nextSeg.asset.kind !== "image" && !sameUnderlyingAsset);
+        // Never flash the buffering spinner synchronously on fast local cuts;
+        // debounce by 300ms so only genuine stalls show a spinner.
+        clearBufferingOverlay();
+        if (nextSeg.asset.kind !== "image" && !sameUnderlyingAsset) {
+          scheduleBufferingOverlay();
+        }
         setActiveSegmentIndex(nextIndex);
         setSegmentTransitionNonce((n) => n + 1);
         return;
@@ -746,13 +799,21 @@ export function useRankingPreviewPlayer({
       pauseInternal(true);
       updateGlobalTimeUs(curSeq.totalDurationUs);
     },
-    [getActiveMediaElement, pauseInternal, stopRaf, updateGlobalTimeUs],
+    [
+      clearBufferingOverlay,
+      getActiveMediaElement,
+      pauseInternal,
+      scheduleBufferingOverlay,
+      stopRaf,
+      updateGlobalTimeUs,
+    ],
   );
 
   // If resolution enters a non-playable state while actively playing a multi-clip sequence,
   // record the skip and advance cleanly instead of hanging playback.
   useEffect(() => {
-    if (!isPlaying || !activeSegment || !resolutionMatchesActive) {
+    const seg = latestRef.current.activeSegment;
+    if (!isPlaying || !seg || !resolutionMatchesActive) {
       return;
     }
     const isFailed =
@@ -767,8 +828,8 @@ export function useRankingPreviewPlayer({
     }
 
     // If this is the only segment (or no remaining playable segments exist), stop and show the error card.
-    const hasRemainingCandidate = sequence.segments.some(
-      (seg, idx) => idx > safeSegmentIndex && !runtimeSkippedMap[seg.clipId],
+    const hasRemainingCandidate = latestRef.current.sequence.segments.some(
+      (candidate, idx) => idx > safeSegmentIndex && !runtimeSkippedMap[candidate.clipId],
     );
     if (!hasRemainingCandidate) {
       pauseInternal(true);
@@ -783,13 +844,13 @@ export function useRankingPreviewPlayer({
         : "error";
 
     advanceOrFinishFromSegment(safeSegmentIndex, {
-      clipId: activeSegment.clipId,
-      rankNumber: activeSegment.rankNumber,
+      clipId: seg.clipId,
+      rankNumber: seg.rankNumber,
       reason,
       message: effectiveResolutionErrorMessage ?? "Clip cannot be previewed natively.",
     });
   }, [
-    activeSegment,
+    activeClipId,
     advanceOrFinishFromSegment,
     effectiveResolutionErrorMessage,
     effectiveResolutionStatus,
@@ -798,7 +859,7 @@ export function useRankingPreviewPlayer({
     resolutionMatchesActive,
     runtimeSkippedMap,
     safeSegmentIndex,
-    sequence.segments,
+    sequenceStructureKey,
   ]);
 
   const startActiveSegmentPlayback = useCallback(
@@ -849,7 +910,7 @@ export function useRankingPreviewPlayer({
         imageLocalTimeUsRef.current = clampedStart;
         playbackSeekSettledRef.current = true;
         updateGlobalTimeUs(localSourceToGlobalUs(segment, clampedStart));
-        setIsBuffering(false);
+        clearBufferingOverlay();
         setRuntimeError(null);
         return;
       }
@@ -893,7 +954,7 @@ export function useRankingPreviewPlayer({
           }
           return;
         }
-        setIsBuffering(false);
+        clearBufferingOverlay();
         setRuntimeError(null);
       } catch (err: unknown) {
         if (!isAttemptStillValid() || isAbortError(err)) {
@@ -921,7 +982,13 @@ export function useRankingPreviewPlayer({
         });
       }
     },
-    [advanceOrFinishFromSegment, getActiveMediaElement, pauseInternal, updateGlobalTimeUs],
+    [
+      advanceOrFinishFromSegment,
+      clearBufferingOverlay,
+      getActiveMediaElement,
+      pauseInternal,
+      updateGlobalTimeUs,
+    ],
   );
 
   // Trigger segment playback once the active segment is resolved AND playable data is ready
@@ -930,10 +997,13 @@ export function useRankingPreviewPlayer({
     mediaKind === "image" ? imageLoaded : isPlayableMediaReady;
 
   useEffect(() => {
+    const seg = latestRef.current.activeSegment;
     if (
       !isPlaying ||
       activePlaybackSurface !== "main-preview" ||
-      !activeSegment ||
+      !seg ||
+      !activeClipId ||
+      !activeAssetId ||
       !sourceUrl ||
       runtimeError !== null ||
       !isActiveSegmentReadyForPlay
@@ -941,15 +1011,11 @@ export function useRankingPreviewPlayer({
       return;
     }
 
-    void startActiveSegmentPlayback(
-      activeSegment.clipId,
-      activeSegment.asset.id,
-      sourceUrl,
-      activeSegment,
-    );
+    void startActiveSegmentPlayback(activeClipId, activeAssetId, sourceUrl, seg);
   }, [
+    activeAssetId,
+    activeClipId,
     activePlaybackSurface,
-    activeSegment,
     isActiveSegmentReadyForPlay,
     isPlaying,
     runtimeError,
@@ -960,11 +1026,14 @@ export function useRankingPreviewPlayer({
 
   // High-precision RAF boundary watcher for active playback (tight End-at accuracy for video/audio
   // beyond coarse ~250ms HTML `timeupdate`, plus virtual clock for still images).
+  // Strictly keyed on primitive playback fields so editing title/text/colors/fonts/strokes NEVER
+  // tears down or restarts the RAF playback timeline!
   useEffect(() => {
     if (
       !isPlaying ||
       activePlaybackSurface !== "main-preview" ||
-      !activeSegment ||
+      !activeClipId ||
+      !mediaKind ||
       !sourceUrl ||
       !isActiveSegmentReadyForPlay
     ) {
@@ -972,10 +1041,11 @@ export function useRankingPreviewPlayer({
       return;
     }
 
-    if (activeSegment.asset.kind === "image") {
+    if (mediaKind === "image") {
       const tickImage = (nowMs: number) => {
         const cur = latestRef.current;
-        if (!cur.isPlaying || cur.activeSegment?.clipId !== activeSegment.clipId) {
+        const seg = cur.activeSegment;
+        if (!cur.isPlaying || !seg || seg.clipId !== activeClipId) {
           stopRaf();
           return;
         }
@@ -984,16 +1054,16 @@ export function useRankingPreviewPlayer({
         const deltaUs = Math.max(0, Math.round((nowMs - prevMs) * 1000));
         const nextLocalUs = imageLocalTimeUsRef.current + deltaUs;
 
-        if (nextLocalUs >= activeSegment.trimEndUs) {
-          imageLocalTimeUsRef.current = activeSegment.trimEndUs;
-          updateGlobalTimeUs(activeSegment.timelineEndUs);
+        if (nextLocalUs >= seg.trimEndUs) {
+          imageLocalTimeUsRef.current = seg.trimEndUs;
+          updateGlobalTimeUs(seg.timelineEndUs);
           stopRaf();
           advanceOrFinishFromSegment(cur.safeSegmentIndex);
           return;
         }
 
         imageLocalTimeUsRef.current = nextLocalUs;
-        updateGlobalTimeUs(localSourceToGlobalUs(activeSegment, nextLocalUs));
+        updateGlobalTimeUs(localSourceToGlobalUs(seg, nextLocalUs));
         rafIdRef.current = requestAnimationFrame(tickImage);
       };
 
@@ -1004,8 +1074,9 @@ export function useRankingPreviewPlayer({
 
     const tickMedia = () => {
       const cur = latestRef.current;
+      const seg = cur.activeSegment;
       const el = getActiveMediaElement();
-      if (!cur.isPlaying || !el || cur.activeSegment?.clipId !== activeSegment.clipId) {
+      if (!cur.isPlaying || !el || !seg || seg.clipId !== activeClipId) {
         stopRaf();
         return;
       }
@@ -1014,16 +1085,16 @@ export function useRankingPreviewPlayer({
         const localUs = Math.round(el.currentTime * 1_000_000);
         const decision = evaluatePlaybackTrimBoundsUs(
           localUs,
-          activeSegment.trimStartUs,
-          activeSegment.trimEndUs,
+          seg.trimStartUs,
+          seg.trimEndUs,
         );
         if (decision.action === "pause_at_end") {
           stopRaf();
-          updateGlobalTimeUs(activeSegment.timelineEndUs);
+          updateGlobalTimeUs(seg.timelineEndUs);
           advanceOrFinishFromSegment(cur.safeSegmentIndex);
           return;
         }
-        updateGlobalTimeUs(localSourceToGlobalUs(activeSegment, decision.targetUs));
+        updateGlobalTimeUs(localSourceToGlobalUs(seg, decision.targetUs));
       }
 
       rafIdRef.current = requestAnimationFrame(tickMedia);
@@ -1032,25 +1103,33 @@ export function useRankingPreviewPlayer({
     rafIdRef.current = requestAnimationFrame(tickMedia);
     return () => stopRaf();
   }, [
+    activeClipId,
     activePlaybackSurface,
-    activeSegment,
+    activeTimelineEndUs,
+    activeTimelineStartUs,
+    activeTrimEndUs,
+    activeTrimStartUs,
     advanceOrFinishFromSegment,
     getActiveMediaElement,
     isActiveSegmentReadyForPlay,
     isPlaying,
+    mediaKind,
     segmentTransitionNonce,
     sourceUrl,
     stopRaf,
     updateGlobalTimeUs,
   ]);
 
-  // Live trim boundary enforcement when active segment's trim bounds change while preview is open.
-  const activeTrimStartUs = activeSegment?.trimStartUs ?? 0;
-  const activeTrimEndUs = activeSegment?.trimEndUs ?? 0;
-  const activeTimelineStartUs = activeSegment?.timelineStartUs ?? 0;
+  // Live trim boundary enforcement ONLY when the user edits Start-at / End-at on the SAME active clip
+  // (never when `activeSegment.clipId` just changed or a segment-switch seek has not settled yet).
+  const lastTrimEnforcedClipIdRef = useRef<string | null>(activeClipId);
 
   useEffect(() => {
-    if (!activeSegment || !sourceUrl) {
+    if (lastTrimEnforcedClipIdRef.current !== activeClipId) {
+      lastTrimEnforcedClipIdRef.current = activeClipId;
+      return;
+    }
+    if (!activeSegment || !sourceUrl || !playbackSeekSettledRef.current) {
       return;
     }
     const el = getActiveMediaElement();
@@ -1098,7 +1177,7 @@ export function useRankingPreviewPlayer({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTrimStartUs, activeTrimEndUs]);
+  }, [activeClipId, activeTrimStartUs, activeTrimEndUs]);
 
   // --- Public Controls ---
 
@@ -1121,10 +1200,18 @@ export function useRankingPreviewPlayer({
     updateGlobalTimeUs(0);
     setActiveSegmentIndex(0);
     setSegmentTransitionNonce((n) => n + 1);
-    setIsBuffering(first.asset.kind !== "image");
+    clearBufferingOverlay();
+    if (first.asset.kind !== "image") {
+      scheduleBufferingOverlay();
+    }
     startMainPreviewPlayback();
     setIsPlaying(true);
-  }, [startMainPreviewPlayback, updateGlobalTimeUs]);
+  }, [
+    clearBufferingOverlay,
+    scheduleBufferingOverlay,
+    startMainPreviewPlayback,
+    updateGlobalTimeUs,
+  ]);
 
   const togglePlay = useCallback(async () => {
     const cur = latestRef.current;
@@ -1159,13 +1246,22 @@ export function useRankingPreviewPlayer({
       setActiveSegmentIndex(located.segmentIndex);
     }
     setSegmentTransitionNonce((n) => n + 1);
-    setIsBuffering(
+    clearBufferingOverlay();
+    if (
       located.segment.asset.kind !== "image" &&
-        !(located.segmentIndex === cur.safeSegmentIndex && cur.isPlayableMediaReady),
-    );
+      !(located.segmentIndex === cur.safeSegmentIndex && cur.isPlayableMediaReady)
+    ) {
+      scheduleBufferingOverlay();
+    }
     startMainPreviewPlayback();
     setIsPlaying(true);
-  }, [pauseInternal, restart, startMainPreviewPlayback]);
+  }, [
+    clearBufferingOverlay,
+    pauseInternal,
+    restart,
+    scheduleBufferingOverlay,
+    startMainPreviewPlayback,
+  ]);
 
   const seekGlobalUs = useCallback(
     (targetGlobalUs: number) => {
@@ -1252,9 +1348,9 @@ export function useRankingPreviewPlayer({
       descriptorCacheRef.current.delete(cacheKey);
     }
     setRuntimeError(null);
-    setIsBuffering(false);
+    clearBufferingOverlay();
     setRetryNonce((n) => n + 1);
-  }, []);
+  }, [clearBufferingOverlay]);
 
   // --- HTML Media Element Handlers ---
 
@@ -1277,30 +1373,32 @@ export function useRankingPreviewPlayer({
         // Safe fallback if browser defers initial seek.
       }
     }
-    if (hasFutureMediaData(el)) {
-      setIsPlayableMediaReady(true);
+    if (hasFutureMediaData(el) && cur.sourceUrl) {
+      setReadyMediaUrl(cur.sourceUrl);
     }
-    setIsBuffering(false);
-  }, []);
+    clearBufferingOverlay();
+  }, [clearBufferingOverlay]);
 
   const onLoadedData = useCallback(() => {
-    setIsBuffering(false);
-  }, []);
+    clearBufferingOverlay();
+  }, [clearBufferingOverlay]);
 
   const onCanPlay = useCallback(() => {
-    setIsBuffering(false);
-    setIsPlayableMediaReady(true);
-  }, []);
+    clearBufferingOverlay();
+    if (latestRef.current.sourceUrl) {
+      setReadyMediaUrl(latestRef.current.sourceUrl);
+    }
+  }, [clearBufferingOverlay]);
 
   const onWaiting = useCallback(() => {
     if (latestRef.current.isPlaying) {
-      setIsBuffering(true);
+      scheduleBufferingOverlay();
     }
-  }, []);
+  }, [scheduleBufferingOverlay]);
 
   const onPlaying = useCallback(() => {
-    setIsBuffering(false);
-  }, []);
+    clearBufferingOverlay();
+  }, [clearBufferingOverlay]);
 
   const onPause = useCallback(() => {
     // External/native pause does not clobber intentional clip-to-clip transition state
@@ -1364,7 +1462,7 @@ export function useRankingPreviewPlayer({
         event.currentTarget.error,
         effectiveResolutionSource?.format,
       );
-      setIsBuffering(false);
+      clearBufferingOverlay();
 
       if (cur.isPlaying && seg) {
         const hasRemaining = cur.sequence.segments.some(
@@ -1384,13 +1482,20 @@ export function useRankingPreviewPlayer({
       }
       setRuntimeError(classified);
     },
-    [advanceOrFinishFromSegment, effectiveResolutionSource?.format, pauseInternal],
+    [
+      advanceOrFinishFromSegment,
+      clearBufferingOverlay,
+      effectiveResolutionSource?.format,
+      pauseInternal,
+    ],
   );
 
   const onImageLoad = useCallback(() => {
-    setImageLoaded(true);
-    setIsBuffering(false);
-  }, []);
+    if (latestRef.current.sourceUrl) {
+      setLoadedImageUrl(latestRef.current.sourceUrl);
+    }
+    clearBufferingOverlay();
+  }, [clearBufferingOverlay]);
 
   const onImageError = useCallback(() => {
     const cur = latestRef.current;
@@ -1400,7 +1505,7 @@ export function useRankingPreviewPlayer({
       title: "Image Load Failed",
       message: "Image could not be loaded from local storage. Click Retry to reload.",
     };
-    setIsBuffering(false);
+    clearBufferingOverlay();
     if (cur.isPlaying && seg) {
       const hasRemaining = cur.sequence.segments.some(
         (candidate, idx) =>
@@ -1418,7 +1523,7 @@ export function useRankingPreviewPlayer({
       pauseInternal(true);
     }
     setRuntimeError(err);
-  }, [advanceOrFinishFromSegment, pauseInternal]);
+  }, [advanceOrFinishFromSegment, clearBufferingOverlay, pauseInternal]);
 
   const mediaHandlers = useMemo<RankingPreviewMediaHandlers>(
     () => ({
@@ -1468,6 +1573,7 @@ export function useRankingPreviewPlayer({
     sequence,
     activeSegment,
     activeSegmentIndex: safeSegmentIndex,
+    segmentTransitionNonce,
     globalTimeUs,
     totalDurationUs: sequence.totalDurationUs,
     isPlaying,
@@ -1494,7 +1600,6 @@ export function useRankingPreviewPlayer({
     toggleMasterMute,
     toggleFullscreen,
     retryCurrentSegment,
-    reshuffle,
     mediaHandlers,
   };
 }

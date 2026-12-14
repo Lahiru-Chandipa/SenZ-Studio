@@ -930,7 +930,12 @@ fn ranking_header_style_and_extended_clip_properties_validate_and_load_legacy_js
         RankingHeaderStyle::from_json_validated(r#"{"schemaVersion":1}"#).expect("legacy header");
     assert_eq!(legacy_header, RankingHeaderStyle::default());
     assert!(legacy_header.enabled);
-    assert_eq!(legacy_header.width_percent, 92);
+    assert_eq!(legacy_header.font_family, "Archivo Black");
+    assert_eq!(legacy_header.x_percent, 50);
+    assert_eq!(legacy_header.y_percent, 0);
+    assert_eq!(legacy_header.width_percent, 100);
+    assert_eq!(legacy_header.height_percent, 10);
+    assert_eq!(legacy_header.corner_radius_px, 0);
     assert_eq!(legacy_header.blur_px, 8);
     assert_eq!(legacy_header.alignment, "center");
     assert!(legacy_header.bold);
@@ -939,10 +944,15 @@ fn ranking_header_style_and_extended_clip_properties_validate_and_load_legacy_js
     // Custom header style validates and round-trips cleanly
     let custom_header = RankingHeaderStyle {
         enabled: true,
+        font_family: "Impact".to_string(),
         background_color: "#112233".to_string(),
         background_opacity: 85,
         blur_px: 16,
+        x_percent: 48,
+        y_percent: 4,
         width_percent: 68,
+        height_percent: 14,
+        corner_radius_px: 8,
         alignment: "left".to_string(),
         font_size: 36,
         bold: false,
@@ -960,6 +970,24 @@ fn ranking_header_style_and_extended_clip_properties_validate_and_load_legacy_js
     assert_eq!(round_tripped, custom_header);
 
     // Reject out-of-range header values
+    let mut bad_font = custom_header.clone();
+    bad_font.font_family = "Comic Sans Malicious".to_string();
+    assert!(matches!(bad_font.validate(), Err(AppError::Validation(_))));
+
+    let mut bad_height = custom_header.clone();
+    bad_height.height_percent = 50;
+    assert!(matches!(
+        bad_height.validate(),
+        Err(AppError::Validation(_))
+    ));
+
+    let mut bad_radius = custom_header.clone();
+    bad_radius.corner_radius_px = 40;
+    assert!(matches!(
+        bad_radius.validate(),
+        Err(AppError::Validation(_))
+    ));
+
     let mut bad_width = custom_header.clone();
     bad_width.width_percent = 15;
     assert!(matches!(bad_width.validate(), Err(AppError::Validation(_))));
@@ -988,11 +1016,21 @@ fn ranking_header_style_and_extended_clip_properties_validate_and_load_legacy_js
     assert!(parsed_clip.number_appearance.bold);
     assert_eq!(parsed_clip.number_appearance.stroke_color, "#000000");
     assert_eq!(parsed_clip.number_appearance.stroke_width, 2);
+    assert!(parsed_clip.title_style.enabled);
     assert!(parsed_clip.title_style.bold);
     assert_eq!(parsed_clip.title_style.stroke_color, "#000000");
     assert_eq!(parsed_clip.title_style.stroke_width, 2);
     assert_eq!(parsed_clip.title_style.x_percent, 50);
     assert_eq!(parsed_clip.title_style.y_percent, 78);
+
+    let mut disabled_label = parsed_clip.clone();
+    disabled_label.title_style.enabled = false;
+    let disabled_json = disabled_label
+        .to_validated_json()
+        .expect("serialize disabled clip label");
+    let disabled_rt =
+        RankingClipProperties::from_json_validated(&disabled_json).expect("roundtrip disabled");
+    assert!(!disabled_rt.title_style.enabled);
 
     // Reject out-of-range extended clip properties
     let mut bad_x = parsed_clip.clone();
@@ -1009,4 +1047,277 @@ fn ranking_header_style_and_extended_clip_properties_validate_and_load_legacy_js
         bad_title_stroke.validate(),
         Err(AppError::Validation(_))
     ));
+}
+
+#[test]
+fn rich_text_document_validates_multiline_runs_and_rejects_unsafe_payloads() {
+    use senz_studio_lib::domain::ranking::{
+        RankingClipProperties, RankingHeaderStyle, RichTextDocument, RichTextLine, RichTextRun,
+        RichTextRunStyle,
+    };
+
+    let doc = RichTextDocument {
+        schema_version: 1,
+        lines: vec![
+            RichTextLine {
+                runs: vec![
+                    RichTextRun {
+                        text: "Ranking ".to_string(),
+                        style: None,
+                    },
+                    RichTextRun {
+                        text: "funny".to_string(),
+                        style: Some(RichTextRunStyle {
+                            color: Some("#EF4444".to_string()),
+                            bold: Some(true),
+                            italic: None,
+                            font_size: Some(42),
+                            font_family: Some("Impact".to_string()),
+                        }),
+                    },
+                ],
+            },
+            RichTextLine {
+                runs: vec![
+                    RichTextRun {
+                        text: "baby".to_string(),
+                        style: Some(RichTextRunStyle {
+                            color: Some("#FACC15".to_string()),
+                            bold: None,
+                            italic: Some(true),
+                            font_size: None,
+                            font_family: None,
+                        }),
+                    },
+                    RichTextRun {
+                        text: " moments".to_string(),
+                        style: None,
+                    },
+                ],
+            },
+        ],
+    };
+
+    let header = RankingHeaderStyle {
+        rich_text: Some(doc.clone()),
+        ..RankingHeaderStyle::default()
+    };
+    let serialized_header = header
+        .to_validated_json()
+        .expect("serialize header with rich_text");
+    let parsed_header =
+        RankingHeaderStyle::from_json_validated(&serialized_header).expect("roundtrip header");
+    assert_eq!(parsed_header.rich_text, Some(doc.clone()));
+
+    let mut clip_props = RankingClipProperties::default();
+    clip_props.title_style.rich_text = Some(doc);
+    let serialized_clip = clip_props
+        .to_validated_json()
+        .expect("serialize clip with rich_text");
+    let parsed_clip =
+        RankingClipProperties::from_json_validated(&serialized_clip).expect("roundtrip clip");
+    assert_eq!(
+        parsed_clip.title_style.rich_text,
+        clip_props.title_style.rich_text
+    );
+
+    // Reject raw newline inside a run (must use separate RichTextLine entries)
+    let bad_newline = RichTextDocument {
+        schema_version: 1,
+        lines: vec![RichTextLine {
+            runs: vec![RichTextRun {
+                text: "line1\nline2".to_string(),
+                style: None,
+            }],
+        }],
+    };
+    assert!(matches!(
+        bad_newline.validate(),
+        Err(AppError::Validation(_))
+    ));
+
+    // Reject invalid hex color or unsupported font_family inside a run
+    let bad_color = RichTextDocument {
+        schema_version: 1,
+        lines: vec![RichTextLine {
+            runs: vec![RichTextRun {
+                text: "oops".to_string(),
+                style: Some(RichTextRunStyle {
+                    color: Some("red".to_string()),
+                    ..Default::default()
+                }),
+            }],
+        }],
+    };
+    assert!(matches!(bad_color.validate(), Err(AppError::Validation(_))));
+
+    let bad_font = RichTextDocument {
+        schema_version: 1,
+        lines: vec![RichTextLine {
+            runs: vec![RichTextRun {
+                text: "oops".to_string(),
+                style: Some(RichTextRunStyle {
+                    font_family: Some("UnknownFont".to_string()),
+                    ..Default::default()
+                }),
+            }],
+        }],
+    };
+    assert!(matches!(bad_font.validate(), Err(AppError::Validation(_))));
+}
+
+#[test]
+fn project_settings_and_clip_overrides_validate_bounds_enums_and_load_legacy_json() {
+    use senz_studio_lib::domain::ranking::{
+        CanvasBackgroundSettings, ClipBackgroundOverride, ProjectSettings, RankNumberPanelOverride,
+        RankingClipProperties, RankingNumberGlobalSettings, RankingNumberPanelLayout,
+    };
+
+    // 1. Legacy project_config.settings_json (`{"schemaVersion":1}` and unknown fields like `snap`) load safely
+    let legacy_empty =
+        ProjectSettings::from_json_validated(r#"{"schemaVersion":1}"#).expect("legacy minimal");
+    assert_eq!(legacy_empty, ProjectSettings::default());
+    assert_eq!(legacy_empty.canvas_background.mode, "solid");
+    assert!(legacy_empty.ranking_numbers.enabled);
+
+    let legacy_with_extra =
+        ProjectSettings::from_json_validated(r#"{"schemaVersion":1,"snap":true}"#)
+            .expect("legacy with unknown field");
+    assert_eq!(legacy_with_extra, ProjectSettings::default());
+
+    // 2. Full custom ProjectSettings round-trip cleanly
+    let custom_settings = ProjectSettings {
+        schema_version: 1,
+        canvas_background: CanvasBackgroundSettings {
+            mode: "blurred".to_string(),
+            blur_intensity: 80,
+            fill_mode: "cover".to_string(),
+        },
+        ranking_numbers: RankingNumberGlobalSettings {
+            enabled: true,
+            font_family: "Impact".to_string(),
+            size_percent: 140,
+            color: "#60A5FA".to_string(),
+            bold: true,
+            stroke_enabled: true,
+            stroke_color: "#111827".to_string(),
+            stroke_width: 5,
+            panel: RankingNumberPanelLayout {
+                x_percent: 6,
+                y_percent: 22,
+                width_percent: 32,
+                height_percent: 54,
+                horizontal_align: "center".to_string(),
+                vertical_align: "center".to_string(),
+                row_spacing_px: 16,
+                proportional_scale: true,
+            },
+            active_highlight_mode: "glow".to_string(),
+            active_highlight_color: "#FACC15".to_string(),
+        },
+    };
+    let serialized = custom_settings
+        .to_validated_json()
+        .expect("serialize custom project settings");
+    let roundtripped =
+        ProjectSettings::from_json_validated(&serialized).expect("roundtrip project settings");
+    assert_eq!(roundtripped, custom_settings);
+
+    // 3. Reject invalid background mode, blur intensity, panel bounds, and highlight mode
+    let mut bad_mode = custom_settings.clone();
+    bad_mode.canvas_background.mode = "radial".to_string();
+    assert!(matches!(bad_mode.validate(), Err(AppError::Validation(_))));
+
+    let mut bad_blur = custom_settings.clone();
+    bad_blur.canvas_background.blur_intensity = 101;
+    assert!(matches!(bad_blur.validate(), Err(AppError::Validation(_))));
+
+    let mut bad_panel_w = custom_settings.clone();
+    bad_panel_w.ranking_numbers.panel.width_percent = 4;
+    assert!(matches!(
+        bad_panel_w.validate(),
+        Err(AppError::Validation(_))
+    ));
+
+    let mut bad_highlight = custom_settings.clone();
+    bad_highlight.ranking_numbers.active_highlight_mode = "rainbow".to_string();
+    assert!(matches!(
+        bad_highlight.validate(),
+        Err(AppError::Validation(_))
+    ));
+
+    // 4. Per-clip background override & separate panel_override validate and round-trip cleanly
+    let mut clip_props = RankingClipProperties {
+        background_override: Some(ClipBackgroundOverride {
+            inherit_global: false,
+            mode: Some("blurred".to_string()),
+            blur_intensity: Some(35),
+            solid_color: Some("#1E293B".to_string()),
+            fill_mode: Some("contain".to_string()),
+        }),
+        ..Default::default()
+    };
+    clip_props.number_appearance.inherit_global = Some(false);
+    clip_props.number_appearance.font_family = Some("Montserrat".to_string());
+    clip_props.number_appearance.stroke_enabled = Some(false);
+    clip_props.number_appearance.panel_override = Some(RankNumberPanelOverride {
+        x_percent: Some(10),
+        y_percent: Some(20),
+        width_percent: Some(35),
+        height_percent: Some(45),
+    });
+
+    let serialized_clip = clip_props
+        .to_validated_json()
+        .expect("serialize clip overrides");
+    let parsed_clip =
+        RankingClipProperties::from_json_validated(&serialized_clip).expect("roundtrip clip");
+    assert_eq!(parsed_clip, clip_props);
+
+    // Reject out-of-bounds per-clip background & panel overrides
+    let mut bad_clip = clip_props.clone();
+    bad_clip.background_override = Some(ClipBackgroundOverride {
+        inherit_global: false,
+        solid_color: Some("bad-hex".to_string()),
+        ..Default::default()
+    });
+    assert!(matches!(bad_clip.validate(), Err(AppError::Validation(_))));
+
+    let mut bad_panel_override = clip_props;
+    bad_panel_override.number_appearance.panel_override = Some(RankNumberPanelOverride {
+        width_percent: Some(2),
+        ..Default::default()
+    });
+    assert!(matches!(
+        bad_panel_override.validate(),
+        Err(AppError::Validation(_))
+    ));
+}
+
+#[test]
+fn clip_title_style_alignment_hydrates_legacy_json_and_validates_bounds() {
+    // Legacy clip properties JSON omitting `alignment` hydrates cleanly to `"center"`
+    let legacy_json = r##"{"schemaVersion":1,"title_style":{"font_size":34,"color":"#FACC15"}}"##;
+    let parsed = RankingClipProperties::from_json_validated(legacy_json)
+        .expect("hydrate legacy clip title_style without alignment");
+    assert_eq!(parsed.title_style.alignment, "center");
+    assert_eq!(parsed.title_style.font_size, 34);
+    assert_eq!(parsed.title_style.color, "#FACC15");
+
+    // Valid alignments round-trip cleanly
+    for valid_align in ["left", "center", "right"] {
+        let mut props = RankingClipProperties::default();
+        props.title_style.alignment = valid_align.to_string();
+        let serialized = props
+            .to_validated_json()
+            .expect("serialize valid clip alignment");
+        let roundtripped = RankingClipProperties::from_json_validated(&serialized)
+            .expect("roundtrip valid clip alignment");
+        assert_eq!(roundtripped.title_style.alignment, valid_align);
+    }
+
+    // Invalid alignment is rejected cleanly
+    let mut bad = RankingClipProperties::default();
+    bad.title_style.alignment = "justify".to_string();
+    assert!(matches!(bad.validate(), Err(AppError::Validation(_))));
 }

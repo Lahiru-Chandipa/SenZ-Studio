@@ -11,6 +11,9 @@ import {
 import {
   DEFAULT_PREVIEW_BACKGROUND_COLOR,
   computePreviewMediaBoxStyle,
+  createRandomShuffledClipOrder,
+  formatDefaultClipLabel,
+  formatGeneratedRankClipLabel,
   resolvePersistentRankNumbers,
   sanitizePreviewHexColor,
   type CompositionRankSlotInput,
@@ -21,6 +24,9 @@ import {
 export {
   DEFAULT_PREVIEW_BACKGROUND_COLOR,
   computePreviewMediaBoxStyle,
+  createRandomShuffledClipOrder,
+  formatDefaultClipLabel,
+  formatGeneratedRankClipLabel,
   sanitizePreviewHexColor,
   type PreviewMediaBoxStyle,
 };

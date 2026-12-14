@@ -526,7 +526,6 @@ describe("Local media import & FFprobe IPC contracts and UI integration", () => 
 
     // User types an unsaved ranking title before importing media
     const titleInput = screen.getByRole("textbox", { name: "Video Ranking Title" });
-    await user.clear(titleInput);
     await user.type(titleInput, "Unsaved Working Title");
 
     // Import succeeds via Import Media -> saved confirmation notice + asset appears in Project Media + unsaved title stays intact!
@@ -537,7 +536,7 @@ describe("Local media import & FFprobe IPC contracts and UI integration", () => 
     const projectMediaSection = screen.getByRole("region", { name: "Project Media Assets" });
     expect(within(projectMediaSection).getByText("1")).toBeInTheDocument();
     expect(within(projectMediaSection).getByText("storm-clip.mp4")).toBeInTheDocument();
-    expect(titleInput).toHaveValue("Unsaved Working Title");
+    expect(titleInput).toHaveTextContent("Unsaved Working Title");
 
     // Next import hits DB error -> error alert is visible and does not falsely claim success
     await user.click(screen.getByRole("button", { name: "Import Media" }));

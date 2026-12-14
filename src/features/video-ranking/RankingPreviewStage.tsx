@@ -1,4 +1,4 @@
-import { useMemo, type MutableRefObject, type ReactNode } from "react";
+import { memo, useMemo, type CSSProperties, type MutableRefObject, type ReactNode } from "react";
 import {
   AlertTriangle,
   Clapperboard,
@@ -8,9 +8,13 @@ import {
   RotateCw,
 } from "lucide-react";
 import { Badge } from "../../components/ui/Badge";
+import { RichTextDisplay } from "../../components/ui/RichTextDisplay";
 import {
-  buildTextStrokeShadow,
+  PREVIEW_FONT_SCALE,
+  hexColorToRgba,
+  resolvePreviewTextStrokeStyle,
   resolveRankingFrameComposition,
+  scalePreviewRankNumberPx,
 } from "../../lib/composition/rankingComposition";
 import type {
   RankingPreviewSegment,
@@ -18,7 +22,8 @@ import type {
 } from "../../lib/composition/rankingPreviewSequence";
 import { formatMediaAssetSummary } from "../../lib/schemas/media";
 import { formatAspectLabel } from "../../lib/schemas/project";
-import type { RankingHeaderStyle } from "../../lib/schemas/ranking";
+import type { ProjectSettings, RankingHeaderStyle } from "../../lib/schemas/ranking";
+import { BlurredCanvasBackground } from "./BlurredCanvasBackground";
 import type { MediaRuntimeError } from "./mediaPlaybackHelpers";
 import type { ResolvedPlaybackStateKind } from "./useMediaPlaybackSource";
 import type { RankingPreviewMediaHandlers } from "./useRankingPreviewPlayer";
@@ -31,8 +36,10 @@ export interface RankingPreviewStageProps {
   videoHeightPercent: number;
   rankingTitle: string;
   headerStyle?: Partial<RankingHeaderStyle> | null;
+  projectSettings?: Partial<ProjectSettings> | null;
   sequence: RankingPreviewSequence;
   activeSegment: RankingPreviewSegment | null;
+  segmentTransitionNonce?: number;
   isPlaying: boolean;
   isBuffering: boolean;
   resolutionStatus: ResolvedPlaybackStateKind;
@@ -52,17 +59,18 @@ export interface RankingPreviewStageProps {
 
 /**
  * Full-canvas aspect-locked Main Ranking Preview stage driven by the shared pure
- * composition resolver (`rankingComposition.ts`):
- * - Bottom transport bar overlays the stage cleanly (`absolute`), never reducing canvas height.
- * - Video viewport calculates `height` & symmetric `top` against 100% of the true project canvas,
- *   preserving `object-contain` and original source aspect ratio.
- * - Configurable Ranking Header Bar renders independently without modifying video geometry
- *   and never displays the project name.
- * - All assigned ranking numbers remain persistently visible with identical styling across every
- *   segment (zero active-rank highlighting, scaling, dimming, or color changes).
- * - Only the active segment's clip label renders.
+ * Stage 2D-5A composition resolver (`rankingComposition.ts`).
+ *
+ * Canonical Composition Layer Order (bottom -> top):
+ * 1. Canvas Base Matte (`main-ranking-preview-stage`, aspect-locked 9:16 / 16:9 / 1:1)
+ * 2. Canvas Background Layer (`BlurredCanvasBackground`, `z-0`: blurred single-decoder canvas/image, solid, or original)
+ * 3. Sharp Foreground Media Layer (`preview-media-viewport` / non-blocking empty hint, `z-[5]`, `object-contain`)
+ * 4. Ranking Header / Title Bar (`preview-ranking-header-bar`, `z-10`)
+ * 5. Independent Ranking-Number Panel (`preview-ranking-number-panel`, `z-10`, all configured slots 1..N)
+ * 6. Independent Active Clip Label (`preview-active-clip-title`, `z-10`, multiline RichTextDocument)
+ * 7. Status & Transport Overlays (`preview-skipped-notice` `z-10`, buffering spinner `z-20`, bottom transport bar `z-30`)
  */
-export function RankingPreviewStage({
+export const RankingPreviewStage = memo(function RankingPreviewStage({
   width,
   height,
   fpsLabel,
@@ -70,8 +78,10 @@ export function RankingPreviewStage({
   videoHeightPercent,
   rankingTitle,
   headerStyle = null,
+  projectSettings = null,
   sequence,
   activeSegment,
+  segmentTransitionNonce = 0,
   isPlaying,
   isBuffering,
   resolutionStatus,
@@ -95,6 +105,7 @@ export function RankingPreviewStage({
         videoHeightPercent,
         rankingTitle,
         headerStyle,
+        projectSettings,
         slots: sequence.compositionSlots,
         activeClip: activeSegment
           ? {
@@ -110,6 +121,7 @@ export function RankingPreviewStage({
       backgroundColor,
       headerStyle,
       height,
+      projectSettings,
       rankingTitle,
       sequence.compositionSlots,
       videoHeightPercent,
@@ -117,18 +129,38 @@ export function RankingPreviewStage({
     ],
   );
 
-  const { canvas, videoViewport, headerBar, rankNumbers, activeClipLabel } = composition;
+  const { canvas, canvasBackground, videoViewport, headerBar, rankNumberLayer, activeClipLabel } =
+    composition;
   const isCompletelyEmpty = sequence.assignedSlotCount === 0;
   const hasOnlyUnplayableAssigned =
     sequence.assignedSlotCount > 0 && sequence.segments.length === 0;
   const hasAnyMissingAssigned = sequence.skippedSlots.some((slot) => slot.reason === "missing");
   const isHorizontalOrSquare = canvas.width >= canvas.height;
+  const headerJustifyContent =
+    headerBar.alignment === "left"
+      ? "flex-start"
+      : headerBar.alignment === "right"
+        ? "flex-end"
+        : "center";
+  const panelAlignItems =
+    rankNumberLayer.panel.horizontalAlign === "center"
+      ? "center"
+      : rankNumberLayer.panel.horizontalAlign === "right"
+        ? "flex-end"
+        : "flex-start";
+  const panelJustifyContent =
+    rankNumberLayer.panel.verticalAlign === "center"
+      ? "center"
+      : rankNumberLayer.panel.verticalAlign === "bottom"
+        ? "flex-end"
+        : "flex-start";
 
-  const headerFontScalePx = Math.max(12, Math.min(34, Math.round(headerBar.fontSizePx * 0.62)));
-  const clipLabelFontScalePx = Math.max(
-    11,
-    Math.min(32, Math.round(activeClipLabel.fontSizePx * 0.62)),
-  );
+  const stageBaseColor =
+    canvasBackground.mode === "original"
+      ? "#000000"
+      : isCompletelyEmpty && !headerBar.visible && canvasBackground.mode === "solid"
+        ? canvasBackground.solidColor
+        : canvasBackground.solidColor;
 
   return (
     <div
@@ -137,10 +169,7 @@ export function RankingPreviewStage({
       data-aspect-ratio={`${canvas.width}:${canvas.height}`}
       style={{
         aspectRatio: `${canvas.width} / ${canvas.height}`,
-        backgroundColor:
-          isCompletelyEmpty && !headerBar.visible
-            ? "var(--bg-preview-frame)"
-            : composition.backgroundColor,
+        backgroundColor: stageBaseColor,
       }}
       className={[
         "relative max-h-[720px] max-w-full overflow-hidden rounded-[14px] border border-[var(--border-strong)] shadow-2xl",
@@ -152,9 +181,27 @@ export function RankingPreviewStage({
         data-testid="preview-full-canvas"
         className="absolute inset-0 overflow-hidden"
       >
+        {/* Layer 2: Canvas Background (Blurred single-decoder mirror / Solid / Original) */}
+        <BlurredCanvasBackground
+          canvasWidth={canvas.width}
+          canvasHeight={canvas.height}
+          background={canvasBackground}
+          isCompletelyEmpty={isCompletelyEmpty}
+          activeClipId={activeSegment?.clipId ?? null}
+          segmentTransitionNonce={segmentTransitionNonce}
+          mediaKind={activeSegment?.asset.kind ?? null}
+          sourceUrl={sourceUrl}
+          resolutionStatus={resolutionStatus}
+          hasRuntimeError={runtimeError !== null}
+          isPlaying={isPlaying}
+          videoRef={videoRef}
+          stageContainerRef={stageContainerRef}
+        />
+
+        {/* Layer 3: Sharp Foreground Media (or non-blocking empty/status layer) */}
         {isCompletelyEmpty ? (
-          /* Honest Empty State preserving existing navigation & empty-preview contracts */
-          <div className="relative z-10 flex h-full w-full flex-col items-center justify-center px-6 text-center">
+          /* Non-blocking Empty Import Hint (keeps Layers 4 & 5 Header Bar + Ranking Numbers clearly visible) */
+          <div className="pointer-events-none relative z-[5] flex h-full w-full flex-col items-center justify-center px-6 text-center">
             <div className="flex h-11 w-11 items-center justify-center rounded-[10px] border border-white/12 bg-black/25">
               <Clapperboard
                 className="h-5 w-5 text-[var(--text-secondary)]"
@@ -176,7 +223,7 @@ export function RankingPreviewStage({
         ) : hasOnlyUnplayableAssigned ? (
           <div
             role="alert"
-            className="relative z-10 flex h-full w-full flex-col items-center justify-center gap-2 px-6 text-center"
+            className="relative z-[5] flex h-full w-full flex-col items-center justify-center gap-2 px-6 text-center"
           >
             <AlertTriangle
               className="h-6 w-6 text-[var(--track-ranking)]"
@@ -194,7 +241,7 @@ export function RankingPreviewStage({
           </div>
         ) : activeSegment ? (
           <>
-            {/* Positioned Video Viewport (symmetric top/bottom against full canvas; strict object-contain) */}
+            {/* Positioned Sharp Foreground Video Viewport (symmetric top/bottom against full canvas; strict object-contain) */}
             <div
               data-testid="preview-media-viewport"
               style={{
@@ -208,7 +255,7 @@ export function RankingPreviewStage({
                     ? `translate(${videoViewport.translateXPercent}%, ${videoViewport.translateYPercent}%)`
                     : undefined,
               }}
-              className="flex items-center justify-center overflow-hidden"
+              className="z-[5] flex items-center justify-center overflow-hidden"
             >
               {resolutionStatus === "loading" ? (
                 <div
@@ -331,7 +378,7 @@ export function RankingPreviewStage({
                     ref={videoRef}
                     src={sourceUrl}
                     playsInline
-                    preload={isPlaying ? "auto" : "metadata"}
+                    preload={isPlaying || canvasBackground.mode === "blurred" ? "auto" : "metadata"}
                     aria-label={`Main preview video player for Video Rank ${activeSegment.rankNumber}`}
                     className="h-full w-full object-contain"
                     onLoadedMetadata={mediaHandlers.onLoadedMetadata}
@@ -415,100 +462,169 @@ export function RankingPreviewStage({
 
         {/* Independent Safe Declarative Overlay Layer (strictly escaped React text nodes) */}
         <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
-          {/* 1. Configurable Ranking Header Bar (strictly rankingTitle, never project name; independent of video viewport) */}
+          {/* 1. Configurable Multi-Line Rich-Text Ranking Header Bar (independent X/Y/W/minH/radius/font; never alters video viewport or shows project name) */}
           {headerBar.visible ? (
             <div
               data-testid="preview-ranking-header-bar"
               style={{
                 position: "absolute",
+                left: `${headerBar.leftPercent}%`,
                 top: `${headerBar.topPercent}%`,
-                left: "50%",
-                transform: "translateX(-50%)",
                 width: `${headerBar.widthPercent}%`,
+                minHeight: `${headerBar.heightPercent}%`,
+                borderRadius: `${headerBar.cornerRadiusPx}px`,
                 backgroundColor: headerBar.backgroundRgba,
                 backdropFilter: headerBar.blurPx > 0 ? `blur(${headerBar.blurPx}px)` : undefined,
                 WebkitBackdropFilter:
                   headerBar.blurPx > 0 ? `blur(${headerBar.blurPx}px)` : undefined,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: headerJustifyContent,
                 textAlign: headerBar.alignment,
+                overflow: "hidden",
               }}
-              className="rounded-[10px] px-3 py-2"
+              className="px-3 py-1.5"
             >
-              <p
-                data-testid="preview-ranking-title"
-                style={{
-                  color: headerBar.textColor,
-                  fontSize: `${headerFontScalePx}px`,
-                  fontWeight: headerBar.bold ? 800 : 500,
-                  fontStyle: headerBar.italic ? "italic" : "normal",
-                  textShadow: buildTextStrokeShadow(headerBar.strokeColor, headerBar.strokeWidthPx),
-                }}
-                className="leading-tight tracking-tight break-words"
-              >
-                {headerBar.titleText}
-              </p>
+              <RichTextDisplay
+                testId="preview-ranking-title"
+                doc={headerBar.richText}
+                baseColor={headerBar.textColor}
+                baseBold={headerBar.bold}
+                baseItalic={headerBar.italic}
+                baseFontSizePx={headerBar.fontSizePx}
+                baseFontFamily={headerBar.fontFamily}
+                fontScale={PREVIEW_FONT_SCALE}
+                strokeColor={headerBar.strokeColor}
+                strokeWidthPx={headerBar.strokeWidthPx}
+                alignment={headerBar.alignment}
+                singleLine={false}
+              />
             </div>
           ) : null}
 
-          {/* 2. Persistent Assigned Ranking Numbers (zero active-rank highlighting, independent positions & styles) */}
-          {rankNumbers.length > 0 ? (
-            <ol
-              aria-label="Ranking numbers"
-              data-testid="preview-ranking-ladder"
-              className="m-0 list-none p-0"
+          {/* Layer 5: Independent Ranking-Number Panel (all configured slots 1..N, panel geometry, global inheritance, per-clip overrides & optional active-rank highlight) */}
+          {rankNumberLayer.enabled && rankNumberLayer.items.length > 0 ? (
+            <div
+              data-testid="preview-ranking-number-panel"
+              data-panel-overridden={rankNumberLayer.panel.isPanelOverridden ? "true" : "false"}
+              data-horizontal-align={rankNumberLayer.panel.horizontalAlign}
+              data-vertical-align={rankNumberLayer.panel.verticalAlign}
+              style={{
+                position: "absolute",
+                left: `${rankNumberLayer.panel.xPercent}%`,
+                top: `${rankNumberLayer.panel.yPercent}%`,
+                width: `${rankNumberLayer.panel.widthPercent}%`,
+                height: `${rankNumberLayer.panel.heightPercent}%`,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: panelAlignItems,
+                justifyContent: panelJustifyContent,
+                overflow: "hidden",
+              }}
             >
-              {rankNumbers.map((item) => {
-                const scaledFontPx = Math.max(
-                  12,
-                  Math.min(34, Math.round((20 * item.sizePercent) / 100)),
-                );
-                return (
-                  <li
-                    key={item.clipId}
-                    data-testid={`preview-ladder-rank-${item.rankNumber}`}
-                    style={{
-                      position: "absolute",
-                      left: `${item.xPercent}%`,
-                      top: `${item.yPercent}%`,
-                      color: item.color,
-                      fontSize: `${scaledFontPx}px`,
-                      fontWeight: item.bold ? 900 : 500,
-                      textShadow: buildTextStrokeShadow(item.strokeColor, item.strokeWidthPx),
-                    }}
-                    className="font-mono-code leading-none select-none"
-                  >
-                    {item.label}
-                  </li>
-                );
-              })}
-            </ol>
+              <ol
+                aria-label="Ranking numbers"
+                data-testid="preview-ranking-ladder"
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: panelAlignItems,
+                  gap: `${rankNumberLayer.panel.rowSpacingPx}px`,
+                }}
+                className="m-0 list-none p-0"
+              >
+                {rankNumberLayer.items.map((item) => {
+                  const scaledFontPx = scalePreviewRankNumberPx(item.sizePercent);
+                  const numberStroke = resolvePreviewTextStrokeStyle(
+                    item.strokeColor,
+                    item.strokeWidthPx,
+                  );
+                  const isHighlighted =
+                    item.isActive && item.activeHighlightMode !== "none";
+                  const resolvedColor =
+                    isHighlighted && item.activeHighlightMode === "color"
+                      ? item.activeHighlightColor
+                      : item.color;
+                  const highlightStyles: CSSProperties =
+                    isHighlighted && item.activeHighlightMode === "glow"
+                      ? {
+                          filter: `drop-shadow(0 0 8px ${item.activeHighlightColor})`,
+                        }
+                      : isHighlighted && item.activeHighlightMode === "pill"
+                        ? {
+                            backgroundColor: hexColorToRgba(item.activeHighlightColor, 22),
+                            border: `1px solid ${item.activeHighlightColor}`,
+                            borderRadius: "6px",
+                            padding: "2px 6px",
+                          }
+                        : {};
+
+                  return (
+                    <li
+                      key={item.clipId}
+                      data-testid={`preview-ladder-rank-${item.rankNumber}`}
+                      data-rank-number={item.rankNumber}
+                      data-assigned={item.isAssigned ? "true" : "false"}
+                      data-overridden={item.isOverridden ? "true" : "false"}
+                      data-active-highlight={item.activeHighlightMode}
+                      data-highlighted={isHighlighted ? "true" : undefined}
+                      data-stroke-width={item.strokeWidthPx}
+                      data-stroke-color={item.strokeColor}
+                      style={{
+                        fontFamily: item.fontFamilyCss,
+                        color: resolvedColor,
+                        fontSize: `${scaledFontPx}px`,
+                        fontWeight: item.bold ? 900 : 500,
+                        WebkitTextStroke: numberStroke.webkitTextStroke,
+                        paintOrder: numberStroke.paintOrder,
+                        textShadow: "none",
+                        ...highlightStyles,
+                      }}
+                      className="font-mono-code leading-none whitespace-nowrap select-none"
+                    >
+                      {item.label}
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
           ) : null}
 
-          {/* 3. Active Segment Clip Label (strictly scoped to the currently playing/displayed slot) */}
+          {/* Layer 6: Independent Active Segment Rich-Text Clip Label (multi-line & per-word formatting, never combined with ranking numbers or header title) */}
           {activeClipLabel.visible ? (
-            <p
+            <div
               data-testid="preview-active-clip-title"
               data-clip-id={activeClipLabel.clipId ?? undefined}
               data-rank-number={activeClipLabel.rankNumber ?? undefined}
+              data-stroke-width={activeClipLabel.strokeWidthPx}
+              data-stroke-color={activeClipLabel.strokeColor}
               style={{
                 position: "absolute",
                 left: `${activeClipLabel.xPercent}%`,
                 top: `${activeClipLabel.yPercent}%`,
                 transform: "translate(-50%, -50%)",
-                color: activeClipLabel.color,
-                fontSize: `${clipLabelFontScalePx}px`,
-                fontWeight: activeClipLabel.bold ? 800 : 500,
-                textShadow: buildTextStrokeShadow(
-                  activeClipLabel.strokeColor,
-                  activeClipLabel.strokeWidthPx,
-                ),
+                maxWidth: "90%",
+                textShadow: "none",
               }}
-              className="max-w-[88%] text-center leading-snug tracking-tight break-words"
+              className="pointer-events-none"
             >
-              {activeClipLabel.text}
-            </p>
+              <RichTextDisplay
+                doc={activeClipLabel.richText}
+                baseColor={activeClipLabel.color}
+                baseBold={activeClipLabel.bold}
+                baseItalic={activeClipLabel.italic}
+                baseFontSizePx={activeClipLabel.fontSizePx}
+                baseFontFamily={activeClipLabel.fontFamily}
+                fontScale={PREVIEW_FONT_SCALE}
+                strokeColor={activeClipLabel.strokeColor}
+                strokeWidthPx={activeClipLabel.strokeWidthPx}
+                alignment={activeClipLabel.alignment}
+                singleLine={false}
+              />
+            </div>
           ) : null}
 
-          {/* 4. Non-Blocking Skipped-Clip Status Notice */}
+          {/* Layer 7a: Non-Blocking Skipped-Clip Status Notice */}
           {skippedNotice ? (
             <div
               role="status"
@@ -522,8 +638,8 @@ export function RankingPreviewStage({
         </div>
       </div>
 
-      {/* Embedded Bottom Transport Bar Slot (overlays full canvas cleanly, never steals layout height) */}
+      {/* Layer 7b: Embedded Bottom Transport Bar Slot (overlays full canvas cleanly, never steals layout height) */}
       {children}
     </div>
   );
-}
+});
