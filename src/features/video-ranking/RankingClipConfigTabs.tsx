@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { DEFAULT_PREVIEW_BACKGROUND_COLOR } from "../../lib/composition/rankingComposition";
 import {
   DEFAULT_PROJECT_SETTINGS,
@@ -56,7 +56,7 @@ export interface RankingClipConfigTabsProps {
   onCommit: (override?: { titleText?: string; properties?: RankingClipProperties }) => void;
 }
 
-export function RankingClipConfigTabs({
+export const RankingClipConfigTabs = memo(function RankingClipConfigTabs({
   rankNumber,
   totalSlots = 5,
   isPersisted,
@@ -227,4 +227,4 @@ export function RankingClipConfigTabs({
       </div>
     </div>
   );
-}
+});

@@ -9,10 +9,12 @@ import {
 } from "react";
 import {
   buildRankingPreviewSequence,
+  createValidatedClipPropertiesCache,
   localSourceToGlobalUs,
   locateSequencePositionUs,
   type RankingPreviewSegment,
   type RankingPreviewSequence,
+  type ValidatedClipPropertiesCache,
 } from "../../lib/composition/rankingPreviewSequence";
 import { isTauriRuntime, normalizeIpcError } from "../../lib/ipc/client";
 import {
@@ -32,6 +34,10 @@ import {
   isAbortError,
   type MediaRuntimeError,
 } from "./mediaPlaybackHelpers";
+import {
+  createPreviewPlaybackClock,
+  type PreviewPlaybackClock,
+} from "./previewPlaybackClock";
 import type { ResolvedPlaybackStateKind } from "./useMediaPlaybackSource";
 
 export interface UseRankingPreviewPlayerOptions {
@@ -41,6 +47,12 @@ export interface UseRankingPreviewPlayerOptions {
   playbackMode: "manual" | "shuffle";
   projectId: string | null;
   isTemporarySession: boolean;
+  /**
+   * When `false`, high-frequency playback time updates notify `playbackClock` subscribers
+   * without calling `setGlobalTimeUs` inside this hook, preventing parent/stage re-renders
+   * on every animation frame. Defaults to `true` for standalone hook consumers.
+   */
+  syncClockState?: boolean;
 }
 
 export interface RankingPreviewMediaHandlers {
@@ -70,6 +82,7 @@ export interface UseRankingPreviewPlayerResult {
   activeSegmentIndex: number;
   segmentTransitionNonce: number;
   globalTimeUs: number;
+  playbackClock: PreviewPlaybackClock;
   totalDurationUs: number;
   isPlaying: boolean;
   isBuffering: boolean;
@@ -150,6 +163,7 @@ export function useRankingPreviewPlayer({
   playbackMode,
   projectId,
   isTemporarySession,
+  syncClockState = true,
 }: UseRankingPreviewPlayerOptions): UseRankingPreviewPlayerResult {
   const activePlaybackSurface = usePlaybackStore((s) => s.activePlaybackSurface);
   const startMainPreviewPlayback = usePlaybackStore((s) => s.startMainPreviewPlayback);
@@ -179,6 +193,22 @@ export function useRankingPreviewPlayer({
   // Authoritative local image virtual clock in integer microseconds
   const imageLocalTimeUsRef = useRef(0);
   const globalTimeUsRef = useRef(0);
+  const playbackClockRef = useRef<PreviewPlaybackClock | null>(null);
+  if (playbackClockRef.current === null) {
+    playbackClockRef.current = createPreviewPlaybackClock(0);
+  }
+  const syncClockStateRef = useRef(syncClockState);
+  syncClockStateRef.current = syncClockState;
+
+  // Scope-isolated cache of Zod-validated clip properties: synchronously reset whenever
+  // project/session scope changes so switching projects can never reuse stale entries.
+  const scopeKey = `${isTemporarySession ? "temp" : (projectId ?? "none")}`;
+  const propertiesCacheRef = useRef<ValidatedClipPropertiesCache | null>(null);
+  if (propertiesCacheRef.current === null || propertiesCacheRef.current.scopeId !== scopeKey) {
+    propertiesCacheRef.current?.clear();
+    propertiesCacheRef.current = createValidatedClipPropertiesCache(scopeKey);
+  }
+  const activePropertiesCache = propertiesCacheRef.current;
 
   // Authoritative playback sequence shared directly with PlaybackOrderSection
   // (when customPlaybackOrder is true, both Manual and Shuffle read persisted `clip.playback_order ASC`).
@@ -189,8 +219,9 @@ export function useRankingPreviewPlayer({
         assetsById,
         customPlaybackOrder,
         playbackMode,
+        propertiesCache: activePropertiesCache,
       }),
-    [assetsById, clips, customPlaybackOrder, playbackMode],
+    [activePropertiesCache, assetsById, clips, customPlaybackOrder, playbackMode],
   );
 
   const [activeSegmentIndex, setActiveSegmentIndex] = useState(0);
@@ -327,7 +358,10 @@ export function useRankingPreviewPlayer({
   const updateGlobalTimeUs = useCallback((nextUs: number) => {
     const clamped = Math.max(0, Math.round(nextUs));
     globalTimeUsRef.current = clamped;
-    setGlobalTimeUs(clamped);
+    playbackClockRef.current?.setTimeUs(clamped);
+    if (syncClockStateRef.current) {
+      setGlobalTimeUs(clamped);
+    }
   }, []);
 
   const pauseInternal = useCallback(
@@ -369,6 +403,8 @@ export function useRankingPreviewPlayer({
       cleanupHtmlMediaElement(audioRef.current ?? mountedAudioElRef.current);
       mountedVideoElRef.current = null;
       mountedAudioElRef.current = null;
+      playbackClockRef.current?.clear();
+      propertiesCacheRef.current?.clear();
       if (usePlaybackStore.getState().activePlaybackSurface === "main-preview") {
         usePlaybackStore.getState().stopMainPreviewPlayback();
       }
@@ -384,7 +420,6 @@ export function useRankingPreviewPlayer({
   }, [activePlaybackSurface, isPlaying, pauseInternal]);
 
   // Full reset on project switch / close / draft promotion (invalidates grants & cache).
-  const scopeKey = `${isTemporarySession ? "temp" : (projectId ?? "none")}`;
   useEffect(() => {
     if (prevScopeKeyRef.current === scopeKey) {
       return;
@@ -1575,6 +1610,7 @@ export function useRankingPreviewPlayer({
     activeSegmentIndex: safeSegmentIndex,
     segmentTransitionNonce,
     globalTimeUs,
+    playbackClock: playbackClockRef.current,
     totalDurationUs: sequence.totalDurationUs,
     isPlaying,
     isBuffering,

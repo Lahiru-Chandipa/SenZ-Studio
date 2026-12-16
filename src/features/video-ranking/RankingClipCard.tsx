@@ -121,10 +121,10 @@ interface RankingClipCardProps {
   canMoveUp?: boolean;
   canMoveDown?: boolean;
   canDelete?: boolean;
-  onSelect?: () => void;
-  onMoveUp?: () => void;
-  onMoveDown?: () => void;
-  onDelete?: () => void;
+  onSelect?: (clipId: string) => void;
+  onMoveUp?: (clipId: string) => void;
+  onMoveDown?: (clipId: string) => void;
+  onDelete?: (clipId: string) => void;
   registerFlushPendingSave?: (clipId: string, flushFn: () => Promise<void>) => () => void;
 }
 
@@ -455,6 +455,52 @@ export const RankingClipCard = memo(function RankingClipCard({
     [clip, isTemporarySession, patchRankingSlotLocal, updateDraftSlot],
   );
 
+  const clipIdForCallbacks = clip?.id ?? "";
+
+  const handleSelectSlot = useCallback(() => {
+    onSelect?.(clipIdForCallbacks);
+  }, [clipIdForCallbacks, onSelect]);
+
+  const handleTabPropertiesChange = useCallback(
+    (nextProps: RankingClipProperties) => {
+      isDirtyRef.current = true;
+      setDraft((prev) => ({ ...prev, properties: nextProps }));
+      syncLivePreview({ properties: nextProps });
+    },
+    [syncLivePreview],
+  );
+
+  const handleTabClipLabelEdit = useCallback(
+    (
+      nextTitleText: string,
+      nextProps: RankingClipProperties,
+      commitMode: "debounced" | "immediate",
+    ) => {
+      isDirtyRef.current = true;
+      setDraft((prev) => ({
+        ...prev,
+        titleText: nextTitleText,
+        properties: nextProps,
+      }));
+      syncLivePreview({ titleText: nextTitleText, properties: nextProps });
+      if (commitMode === "immediate") {
+        void commitSlotState({ titleText: nextTitleText, properties: nextProps });
+      } else if (!isTemporarySession) {
+        scheduleDebouncedCommit();
+      } else {
+        isDirtyRef.current = false;
+      }
+    },
+    [commitSlotState, isTemporarySession, scheduleDebouncedCommit, syncLivePreview],
+  );
+
+  const handleTabCommit = useCallback(
+    (override?: { titleText?: string; properties?: RankingClipProperties }) => {
+      void commitSlotState(override);
+    },
+    [commitSlotState],
+  );
+
   // Register flush hook so clicking "Save as Draft" commits any unblurred or debounced slot edits first
   useEffect(() => {
     if (!clip || !registerFlushPendingSave) {
@@ -584,7 +630,7 @@ export const RankingClipCard = memo(function RankingClipCard({
       return;
     }
     if (!isSelected) {
-      onSelect?.();
+      handleSelectSlot();
       return;
     }
 
@@ -655,7 +701,7 @@ export const RankingClipCard = memo(function RankingClipCard({
             const next = !expanded;
             setExpanded(next);
             if (next) {
-              onSelect?.();
+              handleSelectSlot();
             }
           }}
           aria-expanded={expanded}
@@ -689,7 +735,7 @@ export const RankingClipCard = memo(function RankingClipCard({
           <button
             type="button"
             disabled={headerControlsDisabled || !canDelete}
-            onClick={onDelete}
+            onClick={() => onDelete?.(clipIdForCallbacks)}
             title={
               !isPersisted
                 ? "Open a project to manage ranking slots"
@@ -705,7 +751,7 @@ export const RankingClipCard = memo(function RankingClipCard({
           <button
             type="button"
             disabled={headerControlsDisabled || !canMoveUp}
-            onClick={onMoveUp}
+            onClick={() => onMoveUp?.(clipIdForCallbacks)}
             title={`Move Video Rank ${rankNumber} up`}
             aria-label={`Move Video Rank ${rankNumber} up`}
             className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-45"
@@ -715,7 +761,7 @@ export const RankingClipCard = memo(function RankingClipCard({
           <button
             type="button"
             disabled={headerControlsDisabled || !canMoveDown}
-            onClick={onMoveDown}
+            onClick={() => onMoveDown?.(clipIdForCallbacks)}
             title={`Move Video Rank ${rankNumber} down`}
             aria-label={`Move Video Rank ${rankNumber} down`}
             className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-45"
@@ -752,7 +798,7 @@ export const RankingClipCard = memo(function RankingClipCard({
             volumePercent={displayedVolumePercent}
             isMuted={isSlotMuted}
             onToggleMute={handleToggleSlotMute}
-            {...(onSelect ? { onSelectSlot: onSelect } : {})}
+            {...(onSelect ? { onSelectSlot: handleSelectSlot } : {})}
             onPlayheadChange={setPlayheadUs}
             onSourceDurationDetected={setDetectedDurationUs}
             seekHandlerRef={seekHandlerRef}
@@ -1061,29 +1107,10 @@ export const RankingClipCard = memo(function RankingClipCard({
             properties={draft.properties}
             globalBackground={globalBackground}
             globalBackgroundColor={globalBackgroundColor}
-            onPropertiesChange={(nextProps) => {
-              isDirtyRef.current = true;
-              setDraft((prev) => ({ ...prev, properties: nextProps }));
-              syncLivePreview({ properties: nextProps });
-            }}
-            onClipLabelEdit={(nextTitleText, nextProps, commitMode) => {
-              isDirtyRef.current = true;
-              setDraft((prev) => ({
-                ...prev,
-                titleText: nextTitleText,
-                properties: nextProps,
-              }));
-              syncLivePreview({ titleText: nextTitleText, properties: nextProps });
-              if (commitMode === "immediate") {
-                void commitSlotState({ titleText: nextTitleText, properties: nextProps });
-              } else if (!isTemporarySession) {
-                scheduleDebouncedCommit();
-              } else {
-                isDirtyRef.current = false;
-              }
-            }}
+            onPropertiesChange={handleTabPropertiesChange}
+            onClipLabelEdit={handleTabClipLabelEdit}
             onFlushLabelEdit={flushDebouncedLabelEdit}
-            onCommit={(override) => void commitSlotState(override)}
+            onCommit={handleTabCommit}
           />
         </div>
       ) : null}

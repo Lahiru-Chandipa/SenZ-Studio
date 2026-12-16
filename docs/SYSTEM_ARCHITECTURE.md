@@ -104,10 +104,10 @@ SenZ-Studio/
 │   │   ├── home/                # HomePage, ToolCard, original offline ToolArtwork
 │   │   ├── projects/            # LibraryPage (Project Hub) & CreateProjectForm
 │   │   ├── coming-soon/         # ComingSoonPage for planned tools and utility sections
-│   │   └── video-ranking/       # VideoRankingPage, RecentlyCreatedDrawer, ProjectMediaStrip (collapsible), ProjectMediaPicker, ClipImportSection, ClipMonitorPlayer, mediaPlaybackHelpers, useMediaPlaybackSource, useRankingPreviewPlayer, RankingPreviewStage, RankingPreviewPanel, RankingClipCard, RankingClipConfigTabs, PlaybackOrderSection
+│   │   └── video-ranking/       # VideoRankingPage, RecentlyCreatedDrawer, ProjectMediaStrip (memoized collapsible), ProjectMediaPicker, ClipImportSection, ClipMonitorPlayer, mediaPlaybackHelpers, useMediaPlaybackSource, previewPlaybackClock, PreviewTransportOverlay, useRankingPreviewPlayer, RankingPreviewStage, RankingPreviewPanel, RankingClipCard, RankingClipConfigTabs, PlaybackOrderSection
 │   ├── styles/tokens.css        # Design tokens & Tailwind CSS v4 theme
 │   ├── stores/                  # Zustand stores (projectStore.ts, draftRankingStore.ts, playbackStore.ts; timeline/undo store planned for Milestone 5)
-│   └── lib/                     # ipc/ (typed Tauri wrappers: client, projects, media, ranking, playback), schemas/ (Zod DTOs: time, project, media, ranking, playback), time/ (trimTime.ts), composition/ (rankingPreviewSequence.ts; full multi-track evaluator planned for Milestone 5)
+│   └── lib/                     # ipc/ (typed Tauri wrappers: client, projects, media, ranking, playback), schemas/ (Zod DTOs: time, project, media, ranking, playback), time/ (trimTime.ts), composition/ (rankingPreviewSequence.ts + scoped ValidatedClipPropertiesCache, rankingComposition.ts, richText.ts, textPresets.ts; full multi-track evaluator planned for Milestone 5)
 └── src-tauri/                   # Rust Backend (Tauri 2)
     ├── Cargo.toml               # Rust crate manifest + [[test]] targets into ../tests/
     ├── tauri.conf.json          # Window, bundle & CSP configuration

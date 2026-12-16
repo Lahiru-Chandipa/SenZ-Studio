@@ -12,6 +12,7 @@ import {
   parseProjectSettings,
   parseRankingHeaderStyle,
   type ProjectSettings,
+  type RankingClip,
   type RankingHeaderStyle,
 } from "../../lib/schemas/ranking";
 import { useDraftRankingStore } from "../../stores/draftRankingStore";
@@ -30,9 +31,26 @@ interface VideoRankingPageProps {
 
 const DEFAULT_VIDEO_HEIGHT = 80;
 const DEFAULT_BACKGROUND_COLOR = "#2B2A2A";
+const EMPTY_MEDIA_ASSETS: readonly MediaAsset[] = [];
+const EMPTY_RANKING_CLIPS: readonly RankingClip[] = [];
 
 export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
-  const activeProject = useProjectStore((s) => s.activeProject);
+  // Narrow atomic selectors avoid unnecessary page re-renders when unrelated activeProject fields change
+  const activeProjectId = useProjectStore((s) => s.activeProject?.config.id ?? null);
+  const activeProjectName = useProjectStore((s) => s.activeProject?.config.name ?? null);
+  const activeProjectWidth = useProjectStore((s) => s.activeProject?.config.width ?? 1080);
+  const activeProjectHeight = useProjectStore((s) => s.activeProject?.config.height ?? 1920);
+  const activeProjectFps = useProjectStore((s) => s.activeProject?.config.fps ?? null);
+  const activeConfigUpdatedAt = useProjectStore((s) => s.activeProject?.config.updated_at ?? null);
+  const activeRankingUpdatedAt = useProjectStore(
+    (s) => s.activeProject?.ranking_config.updated_at ?? null,
+  );
+  const activeMediaAssets = useProjectStore(
+    (s) => s.activeProject?.media_assets ?? EMPTY_MEDIA_ASSETS,
+  );
+  const activeRankingClips = useProjectStore(
+    (s) => s.activeProject?.ranking_clips ?? EMPTY_RANKING_CLIPS,
+  );
   const isMutating = useProjectStore((s) => s.isMutating);
   const error = useProjectStore((s) => s.error);
   const notice = useProjectStore((s) => s.notice);
@@ -75,40 +93,44 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
   const clearPlaybackForClip = usePlaybackStore((s) => s.clearPlaybackForClip);
   const resetPlayback = usePlaybackStore((s) => s.resetPlayback);
 
-  const isTemporarySession = activeProject === null;
+  const isTemporarySession = activeProjectId === null;
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerShowCreate, setDrawerShowCreate] = useState(false);
   const [showSaveDraftModal, setShowSaveDraftModal] = useState(false);
 
-  // Active-project controlled form state (only used when activeProject !== null)
+  // Active-project controlled form state (only used when activeProjectId !== null)
   const [projectRankingTitle, setProjectRankingTitle] = useState(
-    () => activeProject?.ranking_config.title_text ?? "",
+    () => useProjectStore.getState().activeProject?.ranking_config.title_text ?? "",
   );
-  const [projectTitleStyle, setProjectTitleStyle] = useState<RankingHeaderStyle>(() =>
-    activeProject
-      ? parseRankingHeaderStyle(activeProject.ranking_config.title_style_json)
-      : DEFAULT_RANKING_HEADER_STYLE,
-  );
-  const [projectSettings, setProjectSettings] = useState<ProjectSettings>(() =>
-    activeProject
-      ? parseProjectSettings(activeProject.config.settings_json)
-      : DEFAULT_PROJECT_SETTINGS,
-  );
+  const [projectTitleStyle, setProjectTitleStyle] = useState<RankingHeaderStyle>(() => {
+    const initial = useProjectStore.getState().activeProject;
+    return initial
+      ? parseRankingHeaderStyle(initial.ranking_config.title_style_json)
+      : DEFAULT_RANKING_HEADER_STYLE;
+  });
+  const [projectSettings, setProjectSettings] = useState<ProjectSettings>(() => {
+    const initial = useProjectStore.getState().activeProject;
+    return initial ? parseProjectSettings(initial.config.settings_json) : DEFAULT_PROJECT_SETTINGS;
+  });
   const [projectVideoHeight, setProjectVideoHeight] = useState(
-    () => activeProject?.ranking_config.video_height_percent ?? DEFAULT_VIDEO_HEIGHT,
+    () =>
+      useProjectStore.getState().activeProject?.ranking_config.video_height_percent ??
+      DEFAULT_VIDEO_HEIGHT,
   );
   const [projectBackgroundColor, setProjectBackgroundColor] = useState(
-    () => activeProject?.config.background_color ?? DEFAULT_BACKGROUND_COLOR,
+    () =>
+      useProjectStore.getState().activeProject?.config.background_color ??
+      DEFAULT_BACKGROUND_COLOR,
   );
   const [projectEnableCaption, setProjectEnableCaption] = useState(
-    () => activeProject?.ranking_config.enable_caption ?? false,
+    () => useProjectStore.getState().activeProject?.ranking_config.enable_caption ?? false,
   );
   const [projectCustomPlaybackOrder, setProjectCustomPlaybackOrder] = useState(
-    () => activeProject?.ranking_config.custom_playback_order ?? true,
+    () => useProjectStore.getState().activeProject?.ranking_config.custom_playback_order ?? true,
   );
   const [projectPlaybackMode, setProjectPlaybackMode] = useState<"manual" | "shuffle">(
-    () => activeProject?.ranking_config.playback_mode ?? "manual",
+    () => useProjectStore.getState().activeProject?.ranking_config.playback_mode ?? "manual",
   );
 
   const slotFlushersRef = useRef<Map<string, () => Promise<void>>>(new Map());
@@ -132,9 +154,6 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
 
   // Hydrate persisted project form controls ONLY when switching projects or after a saved draft update,
   // so importing media or editing ranking slots never overwrites unsaved title/settings edits.
-  const activeProjectId = activeProject?.config.id ?? null;
-  const activeRankingUpdatedAt = activeProject?.ranking_config.updated_at ?? null;
-  const activeConfigUpdatedAt = activeProject?.config.updated_at ?? null;
   useEffect(() => {
     const current = useProjectStore.getState().activeProject;
     if (!current) {
@@ -160,7 +179,7 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
     setProjectPlaybackMode(current.ranking_config.playback_mode);
   }, [activeConfigUpdatedAt, activeProjectId, activeRankingUpdatedAt]);
 
-  const currentAssets = isTemporarySession ? draftMediaAssets : activeProject.media_assets;
+  const currentAssets = isTemporarySession ? draftMediaAssets : activeMediaAssets;
 
   const assetsById = useMemo(() => {
     const map = new Map<string, MediaAsset>();
@@ -171,9 +190,9 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
   }, [currentAssets]);
 
   const currentClips = useMemo(() => {
-    const raw = isTemporarySession ? draftClips : activeProject.ranking_clips;
+    const raw = isTemporarySession ? draftClips : activeRankingClips;
     return [...raw].sort((a, b) => a.rank_number - b.rank_number);
-  }, [activeProject, draftClips, isTemporarySession]);
+  }, [activeRankingClips, draftClips, isTemporarySession]);
 
   const effectiveSelectedClipId = useMemo(() => {
     if (selectedClipId && currentClips.some((clip) => clip.id === selectedClipId)) {
@@ -216,13 +235,33 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
     [isTemporarySession, reorderDraftSlots, reorderRankingSlots],
   );
 
-  const handleMoveSlotRank = useCallback(
-    async (index: number, delta: -1 | 1) => {
-      const target = index + delta;
-      if (target < 0 || target >= currentClips.length) {
+  const handleSelectClip = useCallback(
+    (clipId: string) => {
+      if (clipId) {
+        selectClip(clipId);
+      }
+    },
+    [selectClip],
+  );
+
+  // Read authoritative latest clip ordering from store state inside the click handler so
+  // `handleMoveClipUp` / `handleMoveClipDown` stay referentially stable across all clip edits
+  // and never defeat `React.memo(RankingClipCard)`.
+  const handleMoveClipByDelta = useCallback(
+    async (clipId: string, delta: -1 | 1) => {
+      if (!clipId) {
         return;
       }
-      const ids = currentClips.map((clip) => clip.id);
+      const raw = isTemporarySession
+        ? useDraftRankingStore.getState().clips
+        : (useProjectStore.getState().activeProject?.ranking_clips ?? EMPTY_RANKING_CLIPS);
+      const sorted = [...raw].sort((a, b) => a.rank_number - b.rank_number);
+      const index = sorted.findIndex((clip) => clip.id === clipId);
+      const target = index + delta;
+      if (index < 0 || target < 0 || target >= sorted.length) {
+        return;
+      }
+      const ids = sorted.map((clip) => clip.id);
       const currentId = ids[index]!;
       ids[index] = ids[target]!;
       ids[target] = currentId;
@@ -233,7 +272,21 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
       }
       await reorderRankingSlots(ids, true);
     },
-    [currentClips, isTemporarySession, reorderDraftSlots, reorderRankingSlots],
+    [isTemporarySession, reorderDraftSlots, reorderRankingSlots],
+  );
+
+  const handleMoveClipUp = useCallback(
+    (clipId: string) => {
+      void handleMoveClipByDelta(clipId, -1);
+    },
+    [handleMoveClipByDelta],
+  );
+
+  const handleMoveClipDown = useCallback(
+    (clipId: string) => {
+      void handleMoveClipByDelta(clipId, 1);
+    },
+    [handleMoveClipByDelta],
   );
 
   const handleDeleteSlot = useCallback(
@@ -307,9 +360,9 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
     : projectCustomPlaybackOrder;
   const playbackMode = isTemporarySession ? draftPlaybackMode : projectPlaybackMode;
 
-  const previewWidth = activeProject?.config.width ?? 1080;
-  const previewHeight = activeProject?.config.height ?? 1920;
-  const previewFps = activeProject ? formatFpsLabel(activeProject.config.fps) : "30 fps";
+  const previewWidth = activeProjectWidth;
+  const previewHeight = activeProjectHeight;
+  const previewFps = activeProjectFps ? formatFpsLabel(activeProjectFps) : "30 fps";
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-app)] lg:flex-row">
@@ -321,10 +374,10 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
             <h1 className="shrink-0 text-[14px] leading-5 font-semibold text-[var(--text-primary)]">
               Video Ranking
             </h1>
-            {activeProject ? (
+            {activeProjectName !== null ? (
               <div className="flex min-w-0 items-center gap-1.5">
                 <Badge tone="primary">
-                  <span className="max-w-[180px] truncate">{activeProject.config.name}</span>
+                  <span className="max-w-[180px] truncate">{activeProjectName}</span>
                 </Badge>
                 <button
                   type="button"
@@ -384,7 +437,7 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
 
             {/* Compact Collapsible Project Media Asset Library (always available in draft & project modes) */}
             <ProjectMediaStrip
-              projectName={activeProject?.config.name ?? null}
+              projectName={activeProjectName}
               isTemporarySession={isTemporarySession}
               assets={currentAssets}
               rankingClips={currentClips}
@@ -443,10 +496,10 @@ export function VideoRankingPage({ onNavigate }: VideoRankingPageProps) {
                   canMoveUp={index > 0}
                   canMoveDown={index < currentClips.length - 1}
                   canDelete={currentClips.length > 1}
-                  onSelect={() => selectClip(clip.id)}
-                  onMoveUp={() => void handleMoveSlotRank(index, -1)}
-                  onMoveDown={() => void handleMoveSlotRank(index, 1)}
-                  onDelete={() => handleDeleteSlot(clip.id)}
+                  onSelect={handleSelectClip}
+                  onMoveUp={handleMoveClipUp}
+                  onMoveDown={handleMoveClipDown}
+                  onDelete={handleDeleteSlot}
                   registerFlushPendingSave={registerFlushPendingSave}
                 />
               ))}

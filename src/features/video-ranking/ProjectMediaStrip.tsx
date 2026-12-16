@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
@@ -63,7 +63,45 @@ function formatRankList(rankNumbers: readonly number[]): string {
   return rankNumbers.map((n) => `Video Rank ${n}`).join(", ");
 }
 
-export function ProjectMediaStrip({
+function areSlotMediaAssignmentsEqual(
+  prevClips: readonly RankingClip[] | undefined,
+  nextClips: readonly RankingClip[] | undefined,
+): boolean {
+  const prev = prevClips ?? [];
+  const next = nextClips ?? [];
+  if (prev === next) {
+    return true;
+  }
+  if (prev.length !== next.length) {
+    return false;
+  }
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i]!;
+    const b = next[i]!;
+    if (
+      a.id !== b.id ||
+      a.rank_number !== b.rank_number ||
+      a.media_asset_id !== b.media_asset_id
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areProjectMediaStripPropsEqual(
+  prev: ProjectMediaStripProps,
+  next: ProjectMediaStripProps,
+): boolean {
+  return (
+    prev.projectName === next.projectName &&
+    prev.isTemporarySession === next.isTemporarySession &&
+    prev.assets === next.assets &&
+    areSlotMediaAssignmentsEqual(prev.rankingClips, next.rankingClips)
+  );
+}
+
+export const ProjectMediaStrip = memo(function ProjectMediaStrip({
   projectName,
   isTemporarySession = false,
   assets,
@@ -93,22 +131,26 @@ export function ProjectMediaStrip({
     }
   }, [missingCount]);
 
-  const usageCountByAssetId = new Map<string, number>();
-  const rankNumbersByAssetId = new Map<string, number[]>();
-  const allAssignedRankNumbers: number[] = [];
-  for (const clip of rankingClips) {
-    if (clip.media_asset_id) {
-      usageCountByAssetId.set(
-        clip.media_asset_id,
-        (usageCountByAssetId.get(clip.media_asset_id) ?? 0) + 1,
-      );
-      const list = rankNumbersByAssetId.get(clip.media_asset_id) ?? [];
-      list.push(clip.rank_number);
-      rankNumbersByAssetId.set(clip.media_asset_id, list);
-      allAssignedRankNumbers.push(clip.rank_number);
+  const { usageCountByAssetId, rankNumbersByAssetId, allAssignedRankNumbers } = useMemo(() => {
+    const usage = new Map<string, number>();
+    const ranksByAsset = new Map<string, number[]>();
+    const assignedRanks: number[] = [];
+    for (const clip of rankingClips) {
+      if (clip.media_asset_id) {
+        usage.set(clip.media_asset_id, (usage.get(clip.media_asset_id) ?? 0) + 1);
+        const list = ranksByAsset.get(clip.media_asset_id) ?? [];
+        list.push(clip.rank_number);
+        ranksByAsset.set(clip.media_asset_id, list);
+        assignedRanks.push(clip.rank_number);
+      }
     }
-  }
-  allAssignedRankNumbers.sort((a, b) => a - b);
+    assignedRanks.sort((a, b) => a - b);
+    return {
+      usageCountByAssetId: usage,
+      rankNumbersByAssetId: ranksByAsset,
+      allAssignedRankNumbers: assignedRanks,
+    };
+  }, [rankingClips]);
 
   const controlsBusy = isImportingMedia || isMutating || isRemovingAll || removingId !== null;
 
@@ -407,4 +449,4 @@ export function ProjectMediaStrip({
       ) : null}
     </section>
   );
-}
+}, areProjectMediaStripPropsEqual);

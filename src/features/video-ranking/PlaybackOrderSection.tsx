@@ -43,6 +43,49 @@ function reorderIds(ids: readonly string[], fromIndex: number, toIndex: number):
   return next;
 }
 
+function arePlaybackOrderClipsEqual(
+  prevClips: readonly RankingClip[] | undefined,
+  nextClips: readonly RankingClip[] | undefined,
+): boolean {
+  const prev = prevClips ?? [];
+  const next = nextClips ?? [];
+  if (prev === next) {
+    return true;
+  }
+  if (prev.length !== next.length) {
+    return false;
+  }
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i]!;
+    const b = next[i]!;
+    if (
+      a.id !== b.id ||
+      a.rank_number !== b.rank_number ||
+      a.playback_order !== b.playback_order ||
+      a.media_asset_id !== b.media_asset_id
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function arePlaybackOrderPropsEqual(
+  prev: PlaybackOrderSectionProps,
+  next: PlaybackOrderSectionProps,
+): boolean {
+  return (
+    prev.customPlaybackOrder === next.customPlaybackOrder &&
+    prev.playbackMode === next.playbackMode &&
+    prev.disabled === next.disabled &&
+    prev.assetsById === next.assetsById &&
+    prev.onCustomPlaybackOrderChange === next.onCustomPlaybackOrderChange &&
+    prev.onPlaybackModeChange === next.onPlaybackModeChange &&
+    prev.onReorderPlaybackOrder === next.onReorderPlaybackOrder &&
+    arePlaybackOrderClipsEqual(prev.rankingClips, next.rankingClips)
+  );
+}
+
 /**
  * Global Section 3 — Playback Order.
  *
@@ -437,4 +480,4 @@ export const PlaybackOrderSection = memo(function PlaybackOrderSection({
       )}
     </section>
   );
-});
+}, arePlaybackOrderPropsEqual);

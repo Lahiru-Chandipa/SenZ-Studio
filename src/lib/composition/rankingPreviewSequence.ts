@@ -97,6 +97,65 @@ export interface RankingPreviewSequence {
   totalSlotCount: number;
 }
 
+export interface ValidatedClipPropertiesCache {
+  readonly scopeId: string;
+  readonly size: number;
+  getOrParse: (clipId: string, rawJson: string) => RankingClipProperties;
+  invalidateClip: (clipId: string) => void;
+  pruneToClipIds: (activeClipIds: ReadonlySet<string>) => void;
+  clear: () => void;
+}
+
+/**
+ * Creates a bounded, scope-isolated cache of Zod-validated `RankingClipProperties`
+ * keyed by `(clipId, rawJson)`.
+ *
+ * Security & lifecycle invariants:
+ * - Never trusts unvalidated objects: every miss passes through `parseRankingClipProperties`
+ *   (`JSON.parse` + `RankingClipPropertiesSchema.safeParse` with safe fallback).
+ * - Never a global singleton: callers create one instance per project/session scope and
+ *   call `clear()` on project switch, close, draft promotion, or unmount so projects can
+ *   never contaminate each other.
+ * - Automatically invalidates a clip whenever its `rawJson` string changes, and prunes
+ *   deleted clip IDs via `pruneToClipIds` to prevent unbounded growth.
+ */
+export function createValidatedClipPropertiesCache(
+  scopeId = "default",
+): ValidatedClipPropertiesCache {
+  const entries = new Map<string, { rawJson: string; parsed: RankingClipProperties }>();
+
+  return {
+    get scopeId() {
+      return scopeId;
+    },
+    get size() {
+      return entries.size;
+    },
+    getOrParse: (clipId: string, rawJson: string): RankingClipProperties => {
+      const existing = entries.get(clipId);
+      if (existing && existing.rawJson === rawJson) {
+        return existing.parsed;
+      }
+      const parsed = parseRankingClipProperties(rawJson);
+      entries.set(clipId, { rawJson, parsed });
+      return parsed;
+    },
+    invalidateClip: (clipId: string) => {
+      entries.delete(clipId);
+    },
+    pruneToClipIds: (activeClipIds: ReadonlySet<string>) => {
+      for (const cachedId of entries.keys()) {
+        if (!activeClipIds.has(cachedId)) {
+          entries.delete(cachedId);
+        }
+      }
+    },
+    clear: () => {
+      entries.clear();
+    },
+  };
+}
+
 export interface BuildRankingPreviewSequenceInput {
   clips: readonly RankingClip[];
   assetsById: ReadonlyMap<string, MediaAsset>;
@@ -104,6 +163,12 @@ export interface BuildRankingPreviewSequenceInput {
   playbackMode: "manual" | "shuffle";
   /** Caller-maintained deterministic shuffle order used when `customPlaybackOrder && playbackMode === "shuffle"`. */
   shuffledClipOrder?: readonly string[];
+  /**
+   * Optional scope-bound validated properties cache owned by the caller (e.g. per-project
+   * player hook). Avoids re-running `JSON.parse` + Zod validation for unchanged clips across
+   * sequence rebuilds while preserving full validation for any modified clip.
+   */
+  propertiesCache?: ValidatedClipPropertiesCache;
 }
 
 export interface LocatedSequencePosition {
@@ -250,6 +315,7 @@ export function buildRankingPreviewSequence({
   customPlaybackOrder,
   playbackMode,
   shuffledClipOrder,
+  propertiesCache,
 }: BuildRankingPreviewSequenceInput): RankingPreviewSequence {
   const orderedClips = orderRankingClipsForPlayback(
     clips,
@@ -257,6 +323,21 @@ export function buildRankingPreviewSequence({
     playbackMode,
     shuffledClipOrder,
   );
+
+  // Resolve each clip's validated properties AT MOST ONCE per sequence build, reusing
+  // caller-scoped cache hits when `properties_json` is unchanged and pruning deleted clips.
+  const activeClipIds = new Set<string>();
+  const validatedPropertiesByClipId = new Map<string, RankingClipProperties>();
+  for (const clip of clips) {
+    activeClipIds.add(clip.id);
+    if (!validatedPropertiesByClipId.has(clip.id)) {
+      const resolved = propertiesCache
+        ? propertiesCache.getOrParse(clip.id, clip.properties_json)
+        : parseRankingClipProperties(clip.properties_json);
+      validatedPropertiesByClipId.set(clip.id, resolved);
+    }
+  }
+  propertiesCache?.pruneToClipIds(activeClipIds);
 
   const segments: RankingPreviewSegment[] = [];
   const skippedSlots: SkippedRankingPreviewSlot[] = [];
@@ -329,7 +410,8 @@ export function buildRankingPreviewSequence({
       continue;
     }
 
-    const properties = parseRankingClipProperties(clip.properties_json);
+    const properties =
+      validatedPropertiesByClipId.get(clip.id) ?? parseRankingClipProperties(clip.properties_json);
     const clampedVolume = Number.isFinite(clip.volume)
       ? Math.max(0, Math.min(1, clip.volume))
       : 1;
@@ -364,7 +446,8 @@ export function buildRankingPreviewSequence({
     clipId: clip.id,
     rankNumber: clip.rank_number,
     isAssigned: clip.media_asset_id !== null,
-    properties: parseRankingClipProperties(clip.properties_json),
+    properties:
+      validatedPropertiesByClipId.get(clip.id) ?? parseRankingClipProperties(clip.properties_json),
   }));
 
   const ladderItems: RankingLadderItem[] = resolvePersistentRankNumbers(compositionSlots).map(

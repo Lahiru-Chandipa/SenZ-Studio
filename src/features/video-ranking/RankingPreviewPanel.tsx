@@ -1,14 +1,17 @@
-import { HelpCircle, Maximize, Pause, Play, Volume2, VolumeX } from "lucide-react";
-import { formatTimecodeUs, type MediaAsset } from "../../lib/schemas/media";
+import { memo, useMemo } from "react";
+import { HelpCircle } from "lucide-react";
+import type { MediaAsset } from "../../lib/schemas/media";
 import type {
   ProjectSettings,
   RankingClip,
   RankingHeaderStyle,
 } from "../../lib/schemas/ranking";
+import { PreviewTransportOverlay } from "./PreviewTransportOverlay";
 import { RankingPreviewStage } from "./RankingPreviewStage";
 import { useRankingPreviewPlayer } from "./useRankingPreviewPlayer";
 
 const EMPTY_ASSETS_MAP: ReadonlyMap<string, MediaAsset> = new Map();
+const EMPTY_CLIPS: readonly RankingClip[] = [];
 
 export interface RankingPreviewPanelProps {
   width?: number;
@@ -27,7 +30,7 @@ export interface RankingPreviewPanelProps {
   isTemporarySession?: boolean;
 }
 
-export function RankingPreviewPanel({
+export const RankingPreviewPanel = memo(function RankingPreviewPanel({
   width = 1080,
   height = 1920,
   fpsLabel = "30 fps",
@@ -38,7 +41,7 @@ export function RankingPreviewPanel({
   projectSettings = null,
   customPlaybackOrder = false,
   playbackMode = "manual",
-  clips = [],
+  clips = EMPTY_CLIPS,
   assetsById = EMPTY_ASSETS_MAP,
   projectId = null,
   isTemporarySession = true,
@@ -50,12 +53,45 @@ export function RankingPreviewPanel({
     playbackMode,
     projectId,
     isTemporarySession,
+    // Drive high-frequency playhead ticks through `player.playbackClock` so
+    // neither this panel nor `RankingPreviewStage` re-renders on animation frames.
+    syncClockState: false,
   });
 
-  const progressPercent =
-    player.totalDurationUs > 0
-      ? Math.max(0, Math.min(100, (player.globalTimeUs / player.totalDurationUs) * 100))
-      : 0;
+  const transportOverlay = useMemo(
+    () => (
+      <PreviewTransportOverlay
+        playbackClock={player.playbackClock}
+        segments={player.sequence.segments}
+        totalDurationUs={player.totalDurationUs}
+        isPlaying={player.isPlaying}
+        canPlay={player.canPlay}
+        canToggleMute={player.canToggleMute}
+        isMasterMuted={player.isMasterMuted}
+        isAudioEffectivelyMuted={player.isAudioEffectivelyMuted}
+        hasPlayableSegments={player.hasPlayableSegments}
+        onTogglePlay={player.togglePlay}
+        onToggleMasterMute={player.toggleMasterMute}
+        onToggleFullscreen={player.toggleFullscreen}
+        onSeekGlobalUs={player.seekGlobalUs}
+      />
+    ),
+    [
+      player.canPlay,
+      player.canToggleMute,
+      player.hasPlayableSegments,
+      player.isAudioEffectivelyMuted,
+      player.isMasterMuted,
+      player.isPlaying,
+      player.playbackClock,
+      player.seekGlobalUs,
+      player.sequence.segments,
+      player.toggleFullscreen,
+      player.toggleMasterMute,
+      player.togglePlay,
+      player.totalDurationUs,
+    ],
+  );
 
   return (
     <aside
@@ -103,104 +139,9 @@ export function RankingPreviewPanel({
           mediaHandlers={player.mediaHandlers}
           onRetry={player.retryCurrentSegment}
         >
-          {/* Embedded Bottom Transport Bar overlaid on full canvas (never subtracts canvas height) */}
-          <div
-            data-testid="preview-transport-overlay"
-            className="absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-3.5 pt-4 pb-3"
-          >
-            <div className="flex items-center justify-between text-[var(--text-primary)]">
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  disabled={!player.canPlay}
-                  aria-label={player.isPlaying ? "Pause preview" : "Play preview"}
-                  onClick={() => void player.togglePlay()}
-                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-55"
-                >
-                  {player.isPlaying ? (
-                    <Pause className="h-3.5 w-3.5 fill-current" strokeWidth={1.6} aria-hidden="true" />
-                  ) : (
-                    <Play className="h-3.5 w-3.5 fill-current" strokeWidth={1.6} aria-hidden="true" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  disabled={!player.canToggleMute}
-                  aria-label={player.isMasterMuted ? "Unmute preview audio" : "Mute preview audio"}
-                  aria-pressed={player.isAudioEffectivelyMuted}
-                  onClick={player.toggleMasterMute}
-                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-55"
-                >
-                  {player.isAudioEffectivelyMuted ? (
-                    <VolumeX className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
-                  ) : (
-                    <Volume2 className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
-                  )}
-                </button>
-                <span
-                  data-testid="main-preview-timecode"
-                  className="font-mono-code text-[11px] text-[var(--text-secondary)]"
-                >
-                  {formatTimecodeUs(player.globalTimeUs)} / {formatTimecodeUs(player.totalDurationUs)}
-                </span>
-              </div>
-
-              <button
-                type="button"
-                disabled={!player.hasPlayableSegments}
-                aria-label="Fullscreen preview"
-                onClick={player.toggleFullscreen}
-                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--border-focus)] disabled:cursor-not-allowed disabled:opacity-55"
-              >
-                <Maximize className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
-              </button>
-            </div>
-
-            {/* Interactive Assembled Scrubber with Subtle Clip-Boundary Ticks */}
-            <div className="relative mt-2 flex h-2.5 items-center">
-              <div className="relative h-[3px] w-full overflow-hidden rounded-full bg-white/25">
-                <div
-                  aria-hidden="true"
-                  className="h-full rounded-full bg-white"
-                  style={{ width: `${progressPercent}%` }}
-                />
-                {player.sequence.segments.length > 1 && player.totalDurationUs > 0
-                  ? player.sequence.segments.slice(1).map((seg) => (
-                      <span
-                        key={seg.clipId}
-                        aria-hidden="true"
-                        style={{
-                          left: `${(seg.timelineStartUs / player.totalDurationUs) * 100}%`,
-                        }}
-                        className="pointer-events-none absolute top-0 bottom-0 w-px bg-black/75"
-                      />
-                    ))
-                  : null}
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(1, player.totalDurationUs)}
-                step={50_000}
-                value={Math.min(player.globalTimeUs, Math.max(1, player.totalDurationUs))}
-                disabled={!player.hasPlayableSegments}
-                aria-label="Seek preview"
-                onChange={(event) => player.seekGlobalUs(Number(event.target.value))}
-                onKeyDown={(event) => {
-                  if (event.key === "Home") {
-                    event.preventDefault();
-                    player.seekGlobalUs(0);
-                  } else if (event.key === "End") {
-                    event.preventDefault();
-                    player.seekGlobalUs(player.totalDurationUs);
-                  }
-                }}
-                className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
-              />
-            </div>
-          </div>
+          {transportOverlay}
         </RankingPreviewStage>
       </div>
     </aside>
   );
-}
+});
